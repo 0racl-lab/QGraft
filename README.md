@@ -2,68 +2,25 @@
 
 **Evolve AI by grafting tiny seed-encoded mutations onto a home-grown ternary language model, verified the Qubic way.**
 
-QGraft is a laptop-sized prototype of **Aigarth-style evolution on top of a home-grown ternary language model**, run as a mock Qubic useful-proof-of-work protocol.
+QGraft is a plan for a verifiable, paid-per-response AI inference market on Qubic, plus a working laptop prototype of its core loop (evolution and verification). The plan comes first; the prototype is in [Phase 0: the prototype](#phase-0-the-prototype).
 
-Pure Python + numpy. No GPU, no torch, and no outside model weights or code: everything here, from training to integer inference, is written from scratch.
+## Summary
 
-```
-python3 run_demo.py --quick   # ~2 min smoke test
-python3 run_demo.py           # full run, ~10 min on 2 cores
-```
+Build a paid-per-response inference market as a Qubic smart contract. A home-grown ternary language model, trained by and for the Qubic community, runs on staked inference nodes, and computors verify answers by re-running a random sample. It reuses the Oracle Machine query pattern, so it needs a contract and a node type, not a core protocol change.
 
-## What it does
+- **The contract holds rules and money:** the model's hash, the evolved lineage (seed list), escrow, fees, penalties.
+- **Inference nodes run the model:** off the tick path, asynchronously, like Oracle Machine nodes.
+- **Oracle Machines supply outside data:** fetched and hash-locked *before* inference, so every answer stays re-runnable.
+- **Computors check:** randomised spot-check recomputation, quorum on disputes.
+- **Evolvers improve the model:** Aigarth-style seed lineages, selected on commit-reveal hidden tests, paid a royalty per use.
 
-1. **Pretrain a base model with gradients (off-chain).** A tiny window-MLP language model with ternary {-1, 0, +1} weights (absmean ternary quantisation and the straight-through estimator, both published, open techniques). It learns character-level arithmetic: given `23+45=` it generates `068`. Its training mix is 95% addition, 5% subtraction, so it ends up good at `+` and weak at `-`.
-2. **Freeze it and publish its hash.**
-3. **Evolve species on top of it**, once per epoch:
-   - **Genome = base hash + a lineage of 64-bit seeds.** Each seed expands deterministically into 1-4 trit flips. An organism that differs from the base in hundreds of weights is a few hundred bytes on-chain.
-   - **Miners** hill-climb from the current champion on a public practice set and submit `(seeds, claimed score)`.
-   - **Commit-reveal hidden tests.** Computors commit to `sha256(secret)` before mining and reveal afterwards. The hidden test set is generated from the secret.
-   - **Verification by recomputation.** Each of 5 computors rebuilds every submission from base + seeds and re-scores it. Inference is pure integer maths, so honest computors get bit-identical output hashes. A 4/5 quorum must agree (Qubic uses 451/676).
-   - **Selection.** The verified submission with the best hidden-test score wins, but only if it beats the champion on the same hidden set and hasn't forgotten its guard skill.
-   - A **dishonest miner** (inflated claims) and a **faulty computor** (wrong results) are included to show both get caught.
-4. **Report**: before/after accuracy on fresh data, weights changed, bytes on-chain, a determinism check, and a mini "chatbot" that routes each prompt to the right species.
+Why this works on Qubic: ternary inference is integer maths, so any honest machine produces bit-identical output. That makes AI answers cheaper to verify than oracle data, which can only be cross-checked between sources, never recomputed.
 
-## Results of the full run (6 epochs)
+An optional fast track launches on Microsoft's open BitNet weights, run in Qubic's own kernels, and swaps to the home-grown model once it's ready.
 
-| | Addition | Subtraction | Weights changed | On-chain size |
-|---|---|---|---|---|
-| Base model | 92.8% | 33.8% | - | base hash only |
-| `subtractor` lineage | 92.2% | 36.9% | 162 | 77 seeds = 616 bytes |
-| `adder` lineage | 93.5% | 33.8% | 56 | 24 seeds = 192 bytes |
+## Architecture
 
-Accuracy is measured on 2,000 fresh problems per operation that nobody optimised against. The cheating miner was rejected in all 6 epochs, the faulty computor was outvoted every time, and rebuilds from base + seeds were bit-identical.
-
-## Files
-
-| File | What it is |
-|---|---|
-| `ternary_lm.py` | Ternary model: float STE training, integer-only deterministic inference, generation |
-| `evolve.py` | Seed-encoded trit-flip mutations, lineage rebuild, species, miner hill-climbing |
-| `qubic_sim.py` | One epoch of the protocol: commit, mine, reveal, quorum verify, select |
-| `run_demo.py` | The whole pipeline end to end |
-| `ledger.json` | Written by each run: everything that would go on-chain, epoch by epoch |
-| `demo_output.txt` | Console log of the last full run |
-
-## What I learned building it
-
-- **The protocol side works cleanly.** Determinism, seed genomes, commit-reveal and quorum verification are cheap and robust. Cheating is trivially caught because anyone can recompute.
-- **The learning side is the bottleneck.** Random trit flips *nudge* a pretrained model; they don't teach it a new skill quickly. Fresh-data gains are a few percentage points over thousands of mutations.
-- **Overfitting is the main trap.** A first version with a small (600-problem) practice set and exact-match fitness improved practice scores from 37% to 44% while fresh-data accuracy didn't move. Larger practice sets, teacher-forced token accuracy (a smoother fitness), and small mutations (≤4 flips) fixed that. This is exactly why hidden commit-reveal tests matter in the real thing.
-- **Gradients for pretraining, evolution for adaptation** is the realistic split. A more sample-efficient next step would be proper evolution strategies (many seeded perturbations combined into one update, all integer), instead of (1+1) hill-climbing.
-
-## Simplifications vs. a real Qubic deployment
-
-- Window MLP instead of a transformer (same protocol, shorter integer inference path).
-- One process simulates every miner and computor; "epochs" take seconds instead of a week.
-- The router is hard-coded by operator symbol. In the full idea it would also be evolved.
-- Practice and hidden sets are synthetic arithmetic. Real ones would be rotating, community-contributed test suites (maths, code with unit tests, Qubic contract tasks).
-
-## Where this goes next
-
-This prototype is Phase 0 of a wider plan: a **verifiable, paid-per-response AI inference market on Qubic**. Users send a prompt and a fee, a node runs the model, and the network can prove the answer wasn't faked, because ternary integer inference gives bit-identical output on any machine and anyone can re-run it.
-
-The design splits the work by what each part of Qubic is good at:
+Six roles, and only the contract lives on-chain. It stores hashes, seeds and balances, never model weights, so it stays small and fast inside the tick.
 
 ```
  Users / other contracts
@@ -81,6 +38,8 @@ The design splits the work by what each part of Qubic is good at:
  │ off the tick     │   │ quorum vote  │   │ lineages          │
  └──────────────────┘   └──────────────┘   └───────────────────┘
 ```
+
+Requests come in from the top, outside data from the right; everything below the contract runs off the tick path and reports back to it.
 
 ### What is the smart contract (SC)?
 
@@ -117,16 +76,6 @@ A **node** is a machine that does work for the network. Four kinds take part:
 | **Oracle Machine node** | External data fetches | Agreement between sources, disputes | Oracle fee per query |
 | **Evolver (miner)** | Evolution search: tries seeds, submits improved lineages | Computors rebuild and re-score every claim against hidden tests | Royalty each time its seeds are used |
 
-The life of one request:
-
-1. A user locks a fee and sends a prompt.
-2. (Optional) An Oracle Machine snapshot is fetched and hash-locked.
-3. Randomness from the tick picks one inference node, so nobody chooses their requests.
-4. The node runs the model and returns the answer plus an output hash.
-5. The contract releases the fee split. If the node misses its deadline, the user is refunded and the request is reassigned.
-6. A random sample of answers (for example 5%) is re-run by randomly chosen computors.
-7. A mismatch goes to a quorum vote; a cheating node loses its bond and the user is refunded.
-
 ### The open choices
 
 These are design decisions still to settle, with the current leaning:
@@ -135,15 +84,102 @@ These are design decisions still to settle, with the current leaning:
   - *Computors themselves:* already trusted and staked, but it adds load and politics to the consensus layer.
   - *A separate staked node set (leaning):* anyone with a CPU and a bond can join; computors only check. This keeps consensus lean and needs only a contract, not a core protocol change, mirroring how Oracle Machines sit beside the core.
 - **Should inference reuse Oracle Machine plumbing or get its own node type?** Reusing the existing query, reply and reveal flow is faster to build; a dedicated node type is cleaner long-term.
-- **How much checking?** Cheating must lose money on average: the bond slashed must exceed the fee saved divided by the check rate. At a 5% check rate, the slash must be over 20 times the fee. New nodes start at a higher check rate and earn their way down.
-- **Which base model?**
-  - *Home-grown (planned):* Qubic trains its own ternary model, about 125M parameters for testnet, 500M for mainnet v1 and 2B general-purpose, published with its code and data list so anyone can reproduce it.
-  - *Optional fast track:* launch on Microsoft's open BitNet b1.58 2B4T weights, run in Qubic's own integer-only code, then swap to the home-grown model by computor vote. It's faster to launch, but seeds mined on BitNet don't carry over and it weakens the community story while it's live.
-  - *Long-term research:* growing the base model itself with Aigarth/Neuraxon instead of gradients.
-- **Who writes the hidden tests?** Whoever writes the tests steers the model, so tests come from several staked providers, are used once each and can be challenged by anyone.
-- **What does the fee split look like?** A starting proposal for a computor vote: 55% serving node, 10% verifiers, 10% evolver royalties, 5% oracle pass-through when used, 20% burned. The burn makes fake requests to yourself a guaranteed loss.
+- **How much checking?** Cheating must lose money on average, which sets the slash size against the check rate. See [Verification and penalties](#verification-and-penalties).
+- **Which base model?** Home-grown (planned), an optional BitNet fast track, or long-term growing it with Aigarth. See [Model lifecycle](#model-lifecycle).
+- **Who writes the hidden tests?** Whoever writes the tests steers the model. See [Governance and safety](#governance-and-safety).
 
-### Privacy tiers
+## Request flow
+
+One request runs in seven steps. The answer is usable at step 5; checking happens afterwards and only punishes, it never delays.
+
+1. **Request.** A user or contract calls the inference contract with a prompt hash, max tokens and a locked fee. The prompt itself goes to the assigned node off-chain.
+2. **Oracle snapshot (optional).** If the prompt needs outside data (a price, a result), the contract first queries an Oracle Machine. The reply's hash is locked into the request, so the input is now fixed: prompt + model hash + lineage + oracle snapshot.
+3. **Assignment.** Tick entropy picks one inference node from the staked set. Nobody can choose which requests they serve.
+4. **Inference.** The node runs the approved ternary model with greedy (or seeded) decoding and returns the answer plus a hash of its output.
+5. **Settlement.** The contract releases the fee split. If the node misses the deadline (N ticks), the user is refunded, the request is reassigned and the node takes a small penalty.
+6. **Spot-check.** For a random sample of settled requests (for example 5%), tick entropy picks k computors to re-run the exact input and compare output hashes.
+7. **Dispute.** A mismatch escalates to quorum (451 of 676). If the node was wrong, its bond is slashed and the user is refunded; a false accuser loses its challenge deposit.
+
+## Verification and penalties
+
+Cheating must lose money on average. With a check rate `p`, a slash `S` and a fee `F` that cheating saves, the rule is **S > F / p**. At p = 5% the slash must exceed 20 times the fee. A node bond sized at several thousand requests' worth of fees covers this with margin.
+
+- **Determinism is the foundation.** The spec pins one reference implementation (integer ternary kernels, fixed tokenizer, fixed decoding). Any float in the path breaks re-runnability, so none is allowed.
+- **Unpredictable assignment and sampling.** Both come from tick entropy revealed after the request is committed, so a node can't tell which answers will be checked.
+- **Commit first.** The node's output hash is recorded at settlement. It can't change its answer after learning it was sampled.
+- **Adaptive check rate.** New nodes start at a high check rate (for example 50%) and earn their way down to the base rate. One failed check resets them.
+- **Who pays for checks.** Verifiers are paid from the verification share of fees (see Economics), so checking is work, not charity.
+- **Liveness.** Missed deadlines cost a small fixed penalty; repeated misses remove the node from the assignment set for the epoch.
+
+## Economics
+
+Every fee is escrowed, then split five ways; the burn makes self-dealing a guaranteed loss. The percentages are illustrative starting points for a computor vote, not tested numbers.
+
+| Share | Goes to | Why it exists |
+|---|---|---|
+| 55% | Serving inference node | Pays for the CPU work |
+| 10% | Verifier pool | Pays computors for spot-checks |
+| 10% | Evolver royalty | Split among the miners whose seeds are in the live lineage, by seed count |
+| 5% | Oracle fee pass-through | Only when the request used an Oracle Machine snapshot |
+| 20% | Burn | Makes fake requests to yourself cost 20% of every fee |
+
+- **Pricing.** A fee per output token, set by computor vote each epoch, with a minimum fee per request to price spam.
+- **Bonds.** Inference nodes post a bond in QU to join the assignment set; slashes come out of it. Challengers post a smaller deposit, lost on a false accusation.
+- **Evolver royalties.** Paying per use rather than once per win rewards seeds that keep being useful, and stops royalties when a lineage is retired.
+- **Contract funding.** The contract still goes through a Qubic IPO to be deployed, but IPO proceeds are always burned, so the IPO raises nothing for development or model training. Build and training costs need their own source, such as a Computor Controlled Fund proposal. IPO shareholders are paid afterwards from the contract's ongoing fees, and any shareholder dividend is carved out of the burn share by vote.
+
+## Model lifecycle
+
+Qubic trains its own ternary base model once, with gradients; evolution adapts it on-chain every epoch. No outside model weights or code are used. The contract only ever stores hashes and seeds.
+
+- **Base model.** A Qubic-native ternary model, trained from scratch on open datasets with the community's own code, is proposed by hash and approved by computor vote. At 2B parameters it packs to about 400 MB. Weights are distributed off-chain (torrent/IPFS style) and checked against the hash.
+- **Lineages.** Each specialist lineage (maths, code, Qubic contracts, general chat) is the base hash plus an ordered seed list. Each seed expands to a few trit flips. In the prototype, 77 seeds changed 162 weights in 616 bytes.
+- **Evolution epoch.** Computors commit to a hidden test secret, miners submit seed extensions with claimed practice scores, the secret is revealed, and computors rebuild, re-score and agree by quorum. The best verified lineage replaces the champion only if it beats it on the hidden set and passes the guard and safety tests.
+- **Routing.** A small router picks the lineage for each prompt. Start with a fixed rule set; evolve the router once lineages exist.
+- **Base model upgrades.** A new base resets all lineages (seeds only apply to the base they were mined on), so upgrades are rare, voted, and announced an epoch ahead. Evolver royalties on the old lineages taper over a fixed number of epochs.
+
+### Home-grown base model
+
+Ternary weights (-1, 0, +1) are a published, open technique: ternary networks appeared years before Microsoft's BitNet, and trits have been core to Qubic's design from the start. Qubic needs no one's weights or code, only training compute.
+
+| Size | Training tokens | Rough GPU-hours | Role |
+|---|---|---|---|
+| 125M | 50B | under 200 | Testnet model, proves the pipeline |
+| 500M | 300B | about 1,000 | First mainnet model, narrow tasks |
+| 2B | 2T | about 25,000 | General-purpose model |
+
+GPU-hours are approximate, from the standard 6 x parameters x tokens estimate on H100-class GPUs at about 40% utilisation. Training needs GPUs because Qubic miners' CPUs suit inference and evolution, not pretraining. Funding fits a Computor Controlled Fund proposal, with the training code, data list and final weight hash published so anyone can reproduce the model.
+
+The long-term pure route is growing the base itself through Aigarth/Neuraxon. That is unproven for language, so it runs as a research track beside the gradient-trained model rather than blocking the market.
+
+### Optional fast track: launch on BitNet, swap later
+
+If speed matters more than purity, the market can launch on Microsoft's open BitNet b1.58 2B4T weights and switch to the home-grown model once it's trained. It's a 2B ternary model trained on 4T tokens, so it skips the training run and the funding step for the first release.
+
+- **Only the weights are borrowed.** Load them into Qubic's own integer-only kernels instead of bitnet.cpp. Its reference stack uses floating point in places (normalisation, attention, activation scaling), so outputs can differ across hardware. Re-implemented in integers, outputs may shift slightly from the original but become bit-identical everywhere, which is what verification needs.
+- **Licence.** The weights are published under an MIT licence; confirm the current terms before launch.
+- **Planned exit.** The BitNet base is marked temporary from day one. When the home-grown model passes the same gates, computors vote the swap and BitNet lineages are retired.
+- **What it costs.** Seeds mined on BitNet don't carry over to the new base, so early evolver royalties taper at the swap. The community story is weaker while a Microsoft model is live, which is the main political cost.
+
+On the roadmap, the fast track merges Phase 1's model work into the spec work: Phase 2 testnet can start once the integer kernels run BitNet's weights bit-identically. The 125M and 500M home-grown models then train in parallel and replace it in Phase 3 or 4.
+
+## Governance and safety
+
+Computors vote on the slow, high-stakes choices; everything that happens per epoch is automatic and rule-bound. The biggest political risk is capture of the hidden tests, because whoever writes the tests steers the model.
+
+| Decision | Who decides | How often |
+|---|---|---|
+| Approve or replace the base model | Computor vote, 451 of 676 | Rarely, announced an epoch ahead |
+| Fee per token, fee split, check rate, bond sizes | Computor vote | Per epoch, if proposed |
+| Admit test-suite providers | Computor vote, provider posts a stake | When proposed |
+| Champion lineage | Automatic: hidden-test results | Every epoch |
+| Which requests a node serves | Automatic: tick entropy | Every request |
+
+**Keeping the tests honest.** Tests come from several independent, staked providers. Each epoch's set is commit-reveal and retired after one use. Anyone can challenge a broken or biased test with a deposit.
+
+**Content and legal exposure.** Node operators are identifiable people in real jurisdictions. Only quorum-approved model hashes may run. A safety filter runs inside the deterministic pipeline, so it is verified like everything else. Safety tests are part of every champion selection, so evolution cannot quietly remove refusals. Nodes may declare categories they won't serve each epoch.
+
+## Privacy tiers
 
 Checking answers by re-running them means checkers see the prompt, so users choose a tier:
 
@@ -156,15 +192,99 @@ Checking answers by re-running them means checkers see the prompt, so users choo
 
 Ternary integer models suit the Private tier unusually well: with public weights of -1, 0 or +1, most of the work is additions each node can do on its own share without talking to the others.
 
-### Roadmap
+## Roadmap
+
+Phase 1 is next: pin down the integer-only spec and train a small home-grown model, because nothing else is worth building until outputs are bit-identical everywhere.
 
 | Phase | What | Gate to the next phase |
 |---|---|---|
-| 0 · Prototype | This repo: evolution, verification, cheat detection | Done |
-| 1 · Spec + first model | Integer-only reference kernels, tokenizer and decoding spec; train a 125M home-grown model | Bit-identical outputs across 3 CPU types and 2 operating systems |
-| 2 · Testnet market | Contract and node software on testnet; escrow, assignment, spot-checks, slashing, oracle snapshots | Every planted cheat caught; zero determinism faults |
-| 3 · Mainnet v1 | 500M model, narrow public tasks, fees and bonds set by vote | Computor vote (451 of 676) |
-| 4 · Evolution live | Staked test providers, evolved lineages, router, evolver royalties, 2B model | Ongoing |
+| 0 · Prototype | This repo: ternary model, seed lineages, commit-reveal tests, quorum verification; cheating miner and faulty computor caught | Met: protocol loop works end to end |
+| 1 · Spec + first model | Integer-only reference kernels, tokenizer and decoding spec, conformance tests; train the 125M Qubic ternary model | Bit-identical outputs across 3 CPU types and 2 operating systems |
+| 2 · Testnet market | Contract and node software on testnet: escrow, assignment, spot-checks, slashing, Oracle Machine snapshots; red-team cheating attempts | Every planted cheat caught; zero determinism faults |
+| 3 · Mainnet v1 | Deploy the contract via IPO; CCF-funded 500M model; narrow public tasks (contract agents, code checks); fees and bonds set by vote | Computor vote (451 of 676) on base model and parameters |
+| 4 · Evolution live | Staked test providers, evolved lineages, router, evolver royalties; 2B model; Aigarth/Neuraxon base-growing as a research track | Ongoing |
+
+No dates are set yet; each phase starts only when the gate before it is met. The optional BitNet fast track lets Phase 2 start before the home-grown model is trained.
+
+## Risks and open questions
+
+The hardest problem is privacy: re-running answers to check them means checkers see the prompts. The privacy tiers above are the planned answer.
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| Prompts visible to checkers | Rules out private chat on the Public tier | Confidential, Private and Local tiers |
+| Evolution improves the model slowly | Weak story for miners | Prototype shows a few points per thousand mutations; move to proper evolution strategies, keep gradients for pretraining |
+| Hidden-test capture or leaks | Model steered or overfit | Multiple staked providers, single-use tests, open challenges |
+| Non-determinism slips into the stack | Verification breaks | One reference implementation, integer-only path, conformance tests in CI |
+| Legal exposure of node operators | Operators leave | Approved hashes only, verified safety filter, category opt-out |
+| Base model quality below expectations | Few paying users | Start with narrow, testable tasks where a small model is enough |
+
+**Open questions**
+
+- [ ] Should computors serve inference, or only a separate staked node set? This plan assumes a separate set.
+- [ ] What bond size and base check rate make cheating unprofitable at real fee levels?
+- [ ] Which test-suite providers are trusted enough to seed the first epochs?
+- [ ] Can the inference contract use Oracle Machine plumbing directly, or does it need its own node type in core?
+- [ ] Is Computor Controlled Fund funding realistic for the 500M training run, or does it need a separate raise?
+
+---
+
+## Phase 0: the prototype
+
+A laptop-sized prototype of **Aigarth-style evolution on top of a home-grown ternary language model**, run as a mock Qubic useful-proof-of-work protocol. Pure Python + numpy. No GPU, no torch, and no outside model weights or code: everything here, from training to integer inference, is written from scratch.
+
+```
+python3 run_demo.py --quick   # ~2 min smoke test
+python3 run_demo.py           # full run, ~10 min on 2 cores
+```
+
+### What it does
+
+1. **Pretrain a base model with gradients (off-chain).** A tiny window-MLP language model with ternary {-1, 0, +1} weights (absmean ternary quantisation and the straight-through estimator, both published, open techniques). It learns character-level arithmetic: given `23+45=` it generates `068`. Its training mix is 95% addition, 5% subtraction, so it ends up good at `+` and weak at `-`.
+2. **Freeze it and publish its hash.**
+3. **Evolve species on top of it**, once per epoch:
+   - **Genome = base hash + a lineage of 64-bit seeds.** Each seed expands deterministically into 1-4 trit flips. An organism that differs from the base in hundreds of weights is a few hundred bytes on-chain.
+   - **Miners** hill-climb from the current champion on a public practice set and submit `(seeds, claimed score)`.
+   - **Commit-reveal hidden tests.** Computors commit to `sha256(secret)` before mining and reveal afterwards. The hidden test set is generated from the secret.
+   - **Verification by recomputation.** Each of 5 computors rebuilds every submission from base + seeds and re-scores it. Inference is pure integer maths, so honest computors get bit-identical output hashes. A 4/5 quorum must agree (Qubic uses 451/676).
+   - **Selection.** The verified submission with the best hidden-test score wins, but only if it beats the champion on the same hidden set and hasn't forgotten its guard skill.
+   - A **dishonest miner** (inflated claims) and a **faulty computor** (wrong results) are included to show both get caught.
+4. **Report**: before/after accuracy on fresh data, weights changed, bytes on-chain, a determinism check, and a mini "chatbot" that routes each prompt to the right species.
+
+### Results of the full run (6 epochs)
+
+| | Addition | Subtraction | Weights changed | On-chain size |
+|---|---|---|---|---|
+| Base model | 92.8% | 33.8% | - | base hash only |
+| `subtractor` lineage | 92.2% | 36.9% | 162 | 77 seeds = 616 bytes |
+| `adder` lineage | 93.5% | 33.8% | 56 | 24 seeds = 192 bytes |
+
+Accuracy is measured on 2,000 fresh problems per operation that nobody optimised against. The cheating miner was rejected in all 6 epochs, the faulty computor was outvoted every time, and rebuilds from base + seeds were bit-identical.
+
+### Files
+
+| File | What it is |
+|---|---|
+| `ternary_lm.py` | Ternary model: float STE training, integer-only deterministic inference, generation |
+| `evolve.py` | Seed-encoded trit-flip mutations, lineage rebuild, species, miner hill-climbing |
+| `qubic_sim.py` | One epoch of the protocol: commit, mine, reveal, quorum verify, select |
+| `run_demo.py` | The whole pipeline end to end |
+| `ledger.json` | Written by each run: everything that would go on-chain, epoch by epoch |
+| `demo_output.txt` | Console log of the last full run |
+
+### What I learned building it
+
+- **The protocol side works cleanly.** Determinism, seed genomes, commit-reveal and quorum verification are cheap and robust. Cheating is trivially caught because anyone can recompute.
+- **The learning side is the bottleneck.** Random trit flips *nudge* a pretrained model; they don't teach it a new skill quickly. Fresh-data gains are a few percentage points over thousands of mutations.
+- **Overfitting is the main trap.** A first version with a small (600-problem) practice set and exact-match fitness improved practice scores from 37% to 44% while fresh-data accuracy didn't move. Larger practice sets, teacher-forced token accuracy (a smoother fitness), and small mutations (≤4 flips) fixed that. This is exactly why hidden commit-reveal tests matter in the real thing.
+- **Gradients for pretraining, evolution for adaptation** is the realistic split. A more sample-efficient next step would be proper evolution strategies (many seeded perturbations combined into one update, all integer), instead of (1+1) hill-climbing.
+
+### Simplifications vs. a real Qubic deployment
+
+- Window MLP instead of a transformer (same protocol, shorter integer inference path).
+- One process simulates every miner and computor; "epochs" take seconds instead of a week.
+- The router is hard-coded by operator symbol. In the full idea it would also be evolved.
+- Practice and hidden sets are synthetic arithmetic. Real ones would be rotating, community-contributed test suites (maths, code with unit tests, Qubic contract tasks).
 
 ## Author
 
