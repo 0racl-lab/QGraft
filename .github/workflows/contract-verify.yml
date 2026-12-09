@@ -1,0 +1,15 @@
+# Checks contracts/QGraft.h against Qubic's C++ restrictions for smart contracts
+# using Qubic's own verification tool. Pin a release tag once you pick one.
+name: contract-verify
+on: [push, pull_request]
+jobs:
+  contract_verify_job:
+    runs-on: ubuntu-latest
+    name: Verify smart contract files
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Contract verify action step
+        uses: qubic/contract-verify@main
+        with:
+          filepaths: 'contracts/QGraft.h'

@@ -51,7 +51,7 @@ The **inference contract** is the only part that lives on-chain. It runs inside 
 - **routing rules** (which lineage answers which kind of prompt)
 - the **hidden-test commits** used to pick each epoch's champion lineage
 
-The model weights themselves (about 400 MB for a 2B ternary model) are far too big for contract state. They're distributed off-chain and anyone can check them against the on-chain hash.
+The model weights themselves (about 400 MB for a 2B ternary model) are far too big for contract state. They're stored as shards of up to 64 MiB (ContentRead's file limit), distributed off-chain, and anyone can check each shard against its on-chain hash.
 
 ### What is an oracle here?
 
@@ -78,7 +78,7 @@ A **node** is a machine that does work for the network. Four kinds take part:
 |---|---|---|---|
 | **Inference node** | The approved ternary model on a CPU, answering assigned prompts | Posting a bond that is slashed if a spot-check fails | Its share of each fee |
 | **Computor** | Qubic consensus, the contract code, and spot-check re-runs | Quorum: 451 of 676 must agree | Verification share of fees |
-| **Oracle Machine node** | External data fetches | Agreement between sources, disputes | Oracle fee per query |
+| **Oracle Machine node** | External data fetches (run by computor operators) | Quorum of identical replies | Computor revenue score (oracle fees are burned) |
 | **Evolver (miner)** | Evolution search: tries seeds, submits improved lineages | Computors rebuild and re-score every claim against hidden tests | Royalty each time its seeds are used |
 
 ### The open choices
@@ -92,6 +92,28 @@ These are design decisions still to settle, with the current leaning:
 - **How much checking?** Cheating must lose money on average, which sets the slash size against the check rate. See [Verification and penalties](#verification-and-penalties).
 - **Which base model?** Home-grown (planned), an optional BitNet fast track, or long-term growing it with Aigarth. See [Model lifecycle](#model-lifecycle).
 - **Who writes the hidden tests?** Whoever writes the tests steers the model. See [Governance and safety](#governance-and-safety).
+
+## Smart contract sketch
+
+[`contracts/QGraft.h`](contracts/QGraft.h) is the inference contract written as a Qubic QPI contract, assuming ContentRead and HttpRead are live. It follows qubic/core contract conventions and the FeedRegistry contract in qubic-oracle-designs. It is a **design sketch**: not compiled against qubic/core and not reviewed. A GitHub Action runs Qubic's `contract-verify` tool on it at every push.
+
+| Area | Procedures | What they do |
+|---|---|---|
+| Model registry | `ProposeModel` + ContentRead callback | Register a base model as up to 32 shard hashes (each ≤ 64 MiB) plus a spec hash; ContentRead confirms every shard is retrievable; a shareholder vote activates it. Each epoch one random shard is re-checked. |
+| Nodes | `RegisterNode`, `ExitNode` | Post or top up a bond; leaving releases the bond only after every answer could still be checked |
+| Inference | `RequestInference` + HttpRead callback, `SubmitAnswer`, `ExpireRequest` | Escrow the fee, optionally lock an HttpRead snapshot into the input, assign a node by tick entropy, settle and split the fee, sample answers for re-runs, refund and penalise on timeout |
+| Checking | `AttestCheck` | Computors attest the output hash they got by re-running; at 451 agreeing, the node passes (its check rate decays) or is slashed (requester refunded) |
+| Evolution | `CommitHiddenTests`, `SubmitLineage`, `RevealHiddenTests`, `AttestEvolution` | Quorum commit to hidden tests, miners submit seed extensions with a deposit, reveal, computors attest re-scores; at epoch end the best verified submission that beats the champion is grafted on |
+| Governance | `SetShareholderProposal` | Yes/no votes to activate a model, open a lineage, or change fees, split, bond, check rate and slash size |
+| Read-only | `GetInfo`, `GetModel`, `GetLineage`, `GetRequest`, `GetNode` | What nodes and checkers need to rebuild a lineage and re-run a request |
+
+At epoch end the contract pays royalties per live seed, returns honest miners' deposits, pays the verifier pool to computors in proportion to their attestations, and pays shareholder dividends if a vote has turned them on.
+
+**Open points marked `TODO(review)` in the code:**
+
+- **Entropy source.** The sketch uses the previous tick's spectrum digest; the core team should confirm the preferred QPI entropy call.
+- **Sampling timing.** A node chooses which tick it submits in, so the sample should be drawn one tick after settlement.
+- **Royalty transfers.** One transfer per seed is simple but wasteful; aggregate per author.
 
 ## Request flow
 
@@ -118,15 +140,16 @@ Cheating must lose money on average. With a check rate `p`, a slash `S` and a fe
 
 ## Economics
 
-Every fee is escrowed, then split five ways; the burn makes self-dealing a guaranteed loss. The percentages are illustrative starting points for a computor vote, not tested numbers.
+Every fee is escrowed, then split four ways; the burn makes self-dealing a guaranteed loss. The percentages are illustrative starting points for a computor vote, not tested numbers.
 
 | Share | Goes to | Why it exists |
 |---|---|---|
-| 55% | Serving inference node | Pays for the CPU work |
-| 10% | Verifier pool | Pays computors for spot-checks |
+| 60% | Serving inference node | Pays for the CPU work |
+| 10% | Verifier pool | Pays computors for spot-checks, in proportion to attestations |
 | 10% | Evolver royalty | Split among the miners whose seeds are in the live lineage, by seed count |
-| 5% | Oracle fee pass-through | Only when the request used an Oracle Machine snapshot |
 | 20% | Burn | Makes fake requests to yourself cost 20% of every fee |
+
+Oracle fees are not part of the split. When a request needs an Oracle Machine snapshot, the requester pays the oracle's fee on top, and Qubic destroys it when the query is sent; oracle-machine operators (computors) earn through their revenue score instead.
 
 - **Pricing.** A fee per output token, set by computor vote each epoch, with a minimum fee per request to price spam.
 - **Bonds.** Inference nodes post a bond in QU to join the assignment set; slashes come out of it. Challengers post a smaller deposit, lost on a false accusation.
@@ -274,6 +297,7 @@ Accuracy is measured on 2,000 fresh problems per operation that nobody optimised
 | `evolve.py` | Seed-encoded trit-flip mutations, lineage rebuild, species, miner hill-climbing |
 | `qubic_sim.py` | One epoch of the protocol: commit, mine, reveal, quorum verify, select |
 | `run_demo.py` | The whole pipeline end to end |
+| `contracts/QGraft.h` | QPI smart contract sketch of the inference market |
 | `ledger.json` | Written by each run: everything that would go on-chain, epoch by epoch |
 | `demo_output.txt` | Console log of the last full run |
 
