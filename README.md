@@ -61,19 +61,110 @@ Accuracy is measured on 2,000 fresh problems per operation that nobody optimised
 
 ## Where this goes next
 
-This prototype is Phase 0 of a wider plan for a verifiable, paid-per-response inference market on Qubic: the contract holds the model hash, lineage seeds and escrow, staked inference nodes run the model off the tick path (in the same pattern as Oracle Machines), and computors spot-check answers by re-running them.
+This prototype is Phase 0 of a wider plan: a **verifiable, paid-per-response AI inference market on Qubic**. Users send a prompt and a fee, a node runs the model, and the network can prove the answer wasn't faked, because ternary integer inference gives bit-identical output on any machine and anyone can re-run it.
 
-- **Base model.** Qubic trains its own ternary base model (125M for testnet, 500M for mainnet v1, 2B general-purpose). An optional fast track launches on Microsoft's open BitNet b1.58 2B4T weights, run in Qubic's own integer-only kernels, and swaps to the home-grown model by computor vote once it's ready.
-- **Privacy tiers.** Checking answers by re-running them means checkers see prompts, so users pick a tier:
+The design splits the work by what each part of Qubic is good at:
 
-| Tier | How it works | Who can see the prompt |
+```
+ Users / other contracts
+          │  prompt + locked fee
+          ▼
+ ┌─────────────────────────┐   data query    ┌──────────────────┐
+ │   Inference contract    │ ──────────────▶ │ Oracle Machines  │
+ │   (on-chain, in tick)   │ ◀────────────── │ (outside data)   │
+ └─────────────────────────┘  hash-locked    └──────────────────┘
+     │  assign      ▲  answer   snapshot
+     ▼              │  + hash
+ ┌──────────────────┐   ┌──────────────┐   ┌───────────────────┐
+ │ Inference nodes  │   │  Computors   │   │ Evolvers (miners) │
+ │ run the model    │   │ spot-check,  │   │ mine seed         │
+ │ off the tick     │   │ quorum vote  │   │ lineages          │
+ └──────────────────┘   └──────────────┘   └───────────────────┘
+```
+
+### What is the smart contract (SC)?
+
+The **inference contract** is the only part that lives on-chain. It runs inside Qubic's tick on every computor, so it must stay small and fast. It holds **rules and money, never the model**:
+
+- the **model's identity**: the hash of the approved base model plus the current champion **lineage** (the seed list this prototype evolves, a few hundred bytes)
+- **escrow**: the user's fee is locked when they ask and released only when a valid answer arrives
+- the **fee split**, **node bonds** and **slashing** rules
+- **routing rules** (which lineage answers which kind of prompt)
+- the **hidden-test commits** used to pick each epoch's champion lineage
+
+The model weights themselves (about 400 MB for a 2B ternary model) are far too big for contract state. They're distributed off-chain and anyone can check them against the on-chain hash.
+
+### What is an oracle here?
+
+An **oracle** brings in facts from outside the chain that nobody on-chain can compute, such as a price, a sports result or the contents of a web page. Qubic's **Oracle Machines** already do this: a contract sends a query, Oracle Machine nodes fetch the answer asynchronously, and computors confirm the reply.
+
+In QGraft, oracles do **not** run the AI. Their job is narrower:
+
+- If a prompt needs outside data ("summarise today's QU price action"), the contract first asks an Oracle Machine.
+- The oracle's reply is **hashed and locked in** before inference starts.
+- The model's input becomes `prompt + model hash + lineage + oracle snapshot`, all fixed, so the answer can still be re-run exactly.
+
+This split matters because the two kinds of work are trusted in opposite ways. **Oracle data can't be recomputed**, so it needs several independent sources agreeing. **Inference can be recomputed**, so one node does the work and a few others check it. Keeping them separate also keeps blame separate: bad oracle data is disputed in the oracle system, never by slashing inference nodes that ran the model correctly.
+
+### What is a node, and who runs them?
+
+A **node** is a machine that does work for the network. Four kinds take part:
+
+| Node | Runs | Proves honesty by | Paid by |
+|---|---|---|---|
+| **Inference node** | The approved ternary model on a CPU, answering assigned prompts | Posting a bond that is slashed if a spot-check fails | Its share of each fee |
+| **Computor** | Qubic consensus, the contract code, and spot-check re-runs | Quorum: 451 of 676 must agree | Verification share of fees |
+| **Oracle Machine node** | External data fetches | Agreement between sources, disputes | Oracle fee per query |
+| **Evolver (miner)** | Evolution search: tries seeds, submits improved lineages | Computors rebuild and re-score every claim against hidden tests | Royalty each time its seeds are used |
+
+The life of one request:
+
+1. A user locks a fee and sends a prompt.
+2. (Optional) An Oracle Machine snapshot is fetched and hash-locked.
+3. Randomness from the tick picks one inference node, so nobody chooses their requests.
+4. The node runs the model and returns the answer plus an output hash.
+5. The contract releases the fee split. If the node misses its deadline, the user is refunded and the request is reassigned.
+6. A random sample of answers (for example 5%) is re-run by randomly chosen computors.
+7. A mismatch goes to a quorum vote; a cheating node loses its bond and the user is refunded.
+
+### The open choices
+
+These are design decisions still to settle, with the current leaning:
+
+- **Who runs inference nodes?**
+  - *Computors themselves:* already trusted and staked, but it adds load and politics to the consensus layer.
+  - *A separate staked node set (leaning):* anyone with a CPU and a bond can join; computors only check. This keeps consensus lean and needs only a contract, not a core protocol change, mirroring how Oracle Machines sit beside the core.
+- **Should inference reuse Oracle Machine plumbing or get its own node type?** Reusing the existing query, reply and reveal flow is faster to build; a dedicated node type is cleaner long-term.
+- **How much checking?** Cheating must lose money on average: the bond slashed must exceed the fee saved divided by the check rate. At a 5% check rate, the slash must be over 20 times the fee. New nodes start at a higher check rate and earn their way down.
+- **Which base model?**
+  - *Home-grown (planned):* Qubic trains its own ternary model, about 125M parameters for testnet, 500M for mainnet v1 and 2B general-purpose, published with its code and data list so anyone can reproduce it.
+  - *Optional fast track:* launch on Microsoft's open BitNet b1.58 2B4T weights, run in Qubic's own integer-only code, then swap to the home-grown model by computor vote. It's faster to launch, but seeds mined on BitNet don't carry over and it weakens the community story while it's live.
+  - *Long-term research:* growing the base model itself with Aigarth/Neuraxon instead of gradients.
+- **Who writes the hidden tests?** Whoever writes the tests steers the model, so tests come from several staked providers, are used once each and can be challenged by anyone.
+- **What does the fee split look like?** A starting proposal for a computor vote: 55% serving node, 10% verifiers, 10% evolver royalties, 5% oracle pass-through when used, 20% burned. The burn makes fake requests to yourself a guaranteed loss.
+
+### Privacy tiers
+
+Checking answers by re-running them means checkers see the prompt, so users choose a tier:
+
+| Tier | How it works | Speed | Who can see the prompt |
+|---|---|---|---|
+| Public | Plain inference, spot-checked | Fastest, cheapest | Assigned node and checkers |
+| Confidential | Hardware enclave nodes | Near normal | Chip vendor, in theory |
+| Private | Prompt split across 3 nodes (multi-party computation) | Roughly 10–100x slower (estimate) | Nobody, unless all 3 collude |
+| Local | User runs the model themselves: one-off download, then seed-only updates | Their own hardware | Nobody |
+
+Ternary integer models suit the Private tier unusually well: with public weights of -1, 0 or +1, most of the work is additions each node can do on its own share without talking to the others.
+
+### Roadmap
+
+| Phase | What | Gate to the next phase |
 |---|---|---|
-| Public | Plain inference, spot-checked | Assigned node and checkers |
-| Confidential | Hardware enclave nodes | Chip vendor, in theory |
-| Private | Prompt split across 3 nodes (multi-party computation) | Nobody, unless all 3 collude |
-| Local | User runs the model themselves (one-off download, then seed-only updates) | Nobody |
-
-Ternary integer models suit the Private tier well: with public weights of -1, 0 or +1, most of the work is additions each node can do on its own share.
+| 0 · Prototype | This repo: evolution, verification, cheat detection | Done |
+| 1 · Spec + first model | Integer-only reference kernels, tokenizer and decoding spec; train a 125M home-grown model | Bit-identical outputs across 3 CPU types and 2 operating systems |
+| 2 · Testnet market | Contract and node software on testnet; escrow, assignment, spot-checks, slashing, oracle snapshots | Every planted cheat caught; zero determinism faults |
+| 3 · Mainnet v1 | 500M model, narrow public tasks, fees and bonds set by vote | Computor vote (451 of 676) |
+| 4 · Evolution live | Staked test providers, evolved lineages, router, evolver royalties, 2B model | Ongoing |
 
 ## Author
 
