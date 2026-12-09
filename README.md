@@ -10,7 +10,7 @@ Build a paid-per-response inference market as a Qubic smart contract. A home-gro
 
 - **The contract holds rules and money:** the model's hash, the evolved lineage (seed list), escrow, fees, penalties.
 - **Inference nodes run the model:** off the tick path, asynchronously, like Oracle Machine nodes.
-- **Oracle Machines supply outside data:** fetched and hash-locked *before* inference, so every answer stays re-runnable.
+- **Oracle Machines supply outside data:** fetched and hash-locked *before* inference, so every answer stays re-runnable. Proposed oracles for this, including HttpRead (one value from an approved web API) and ContentRead (a file read by its SHA-256 hash): [qubic-oracle-designs](https://github.com/0racl-lab/qubic-oracle-designs).
 - **Computors check:** randomised spot-check recomputation, quorum on disputes.
 - **Evolvers improve the model:** Aigarth-style seed lineages, selected on commit-reveal hidden tests, paid a royalty per use.
 
@@ -62,6 +62,11 @@ In QGraft, oracles do **not** run the AI. Their job is narrower:
 - If a prompt needs outside data ("summarise today's QU price action"), the contract first asks an Oracle Machine.
 - The oracle's reply is **hashed and locked in** before inference starts.
 - The model's input becomes `prompt + model hash + lineage + oracle snapshot`, all fixed, so the answer can still be re-run exactly.
+
+Two proposed oracles in [qubic-oracle-designs](https://github.com/0racl-lab/qubic-oracle-designs) fit this directly:
+
+- **HttpRead** reads one value from an approved, reviewed web API, pinned to a past timestamp or final figure. That's the outside-data snapshot a prompt can depend on.
+- **ContentRead** reads a file by its SHA-256 hash, using only bytes that match the hash. The same pattern suits the model itself: the contract keeps only the weights' hash on-chain, and the file can be fetched from IPFS, Arweave or mirrors without trusting any one host.
 
 This split matters because the two kinds of work are trusted in opposite ways. **Oracle data can't be recomputed**, so it needs several independent sources agreeing. **Inference can be recomputed**, so one node does the work and a few others check it. Keeping them separate also keeps blame separate: bad oracle data is disputed in the oracle system, never by slashing inference nodes that ran the model correctly.
 
