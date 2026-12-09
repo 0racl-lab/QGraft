@@ -1,0 +1,76 @@
+STAGE 1 - pretrain ternary base model with gradients (off-chain)
+  97,792 ternary weights  (-1: 36%, 0: 32%, +1: 32%)
+  packed size at 1.58 bits/weight: ~19 KB
+  base model hash (published on-chain): 20bd1a7a580be47a11c8b43ff38e1e5f...
+  base accuracy on fresh data:  addition 60.7%   subtraction 10.2%
+
+STAGE 2/3 - Qubic epochs: evolve species on the frozen base
+  species subtractor: selected on '-', must not forget '+'
+  species adder     : selected on '+', must not forget '-'
+  5 miners (1 dishonest), 5 computors (1 faulty), quorum 4/5
+
+=== EPOCH 1 ===  commit e20515fafa3b02ac...
+  miner-S0   -> subtractor submits  9 seeds, claims practice 0.538
+  miner-S1   -> subtractor submits 13 seeds, claims practice 0.537
+  miner-S2   -> subtractor submits 11 seeds, claims practice 0.538
+  miner-A0   -> adder      submits  7 seeds, claims practice 0.867
+  cheater    -> subtractor submits  5 seeds, claims practice 0.990
+  reveal OK (sha256(secret) == commit)
+  [subtractor] miner-S0: verified 4/5, hidden - 0.101, guard 0.598  hash a124762993
+  [subtractor] miner-S1: verified 4/5, hidden - 0.105, guard 0.591  hash 14d44cee71
+  [subtractor] miner-S2: verified 4/5, hidden - 0.109, guard 0.597  hash 1ec59ef907
+  [subtractor] cheater: REJECTED - claimed 0.990, quorum measured 0.537
+  [subtractor] WINNER miner-S2: hidden 0.106 -> 0.109  (lineage now 11 seeds)
+  [adder] miner-A0: verified 4/5, hidden + 0.601, guard 0.085  hash 3e268dff97
+  [adder] no submission beat the champion on hidden (0.602); champion kept
+
+=== EPOCH 2 ===  commit 648443e74b193f3b...
+  miner-S0   -> subtractor submits  9 seeds, claims practice 0.540
+  miner-S1   -> subtractor submits 11 seeds, claims practice 0.539
+  miner-S2   -> subtractor submits  8 seeds, claims practice 0.541
+  miner-A0   -> adder      submits  7 seeds, claims practice 0.866
+  cheater    -> subtractor submits  5 seeds, claims practice 0.990
+  reveal OK (sha256(secret) == commit)
+  [subtractor] miner-S0: verified 5/5, hidden - 0.109, guard 0.623  hash d3da2af935
+  [subtractor] miner-S1: verified 5/5, hidden - 0.108, guard 0.623  hash 25698873e2
+  [subtractor] miner-S2: verified 4/5, hidden - 0.106, guard 0.614  hash 9074e9ecf3
+  [subtractor] cheater: REJECTED - claimed 0.990, quorum measured 0.539
+  [subtractor] WINNER miner-S0: hidden 0.106 -> 0.109  (lineage now 20 seeds)
+  [adder] miner-A0: verified 4/5, hidden + 0.612, guard 0.101  hash abccc36572
+  [adder] WINNER miner-A0: hidden 0.611 -> 0.612  (lineage now 7 seeds)
+
+=== EPOCH 3 ===  commit 09c7b919adb74dc6...
+  miner-S0   -> subtractor submits 12 seeds, claims practice 0.543
+  miner-S1   -> subtractor submits  7 seeds, claims practice 0.542
+  miner-S2   -> subtractor submits  6 seeds, claims practice 0.541
+  miner-A0   -> adder      submits  6 seeds, claims practice 0.867
+  cheater    -> subtractor submits  5 seeds, claims practice 0.990
+  reveal OK (sha256(secret) == commit)
+  [subtractor] miner-S0: verified 4/5, hidden - 0.097, guard 0.618  hash fb751691ff
+  [subtractor] miner-S1: verified 4/5, hidden - 0.098, guard 0.602  hash 30c392b3b7
+  [subtractor] miner-S2: verified 4/5, hidden - 0.098, guard 0.606  hash 0537083ca6
+  [subtractor] cheater: REJECTED - claimed 0.990, quorum measured 0.537
+  [subtractor] no submission beat the champion on hidden (0.098); champion kept
+  [adder] miner-A0: verified 4/5, hidden + 0.605, guard 0.102  hash 2d0ba3c656
+  [adder] WINNER miner-A0: hidden 0.600 -> 0.605  (lineage now 13 seeds)
+
+STAGE 4 - results on fresh data nobody optimised against
+  subtractor: addition 60.7% -> 60.9%   subtraction 10.2% -> 10.7%
+              49 weights changed, lineage = 20 seeds = 160 bytes on-chain
+  adder     : addition 60.7% -> 60.8%   subtraction 10.2% -> 10.2%
+              24 weights changed, lineage = 13 seeds = 104 bytes on-chain
+
+  determinism check: rebuild the subtractor 3 times from base + seeds
+  distinct output hashes: 1  -> bit-identical
+
+  mini 'chatbot': route each prompt to the species for its operator
+    85-03=  base: 085 x    evolved: 078 x    (true 082)
+    70-34=  base: 044 x    evolved: 047 x    (true 036)
+    60-40=  base: 010 x    evolved: 010 x    (true 020)
+    43-15=  base: 024 x    evolved: 024 x    (true 028)
+    96+07=  base: 103 ok   evolved: 103 ok   (true 103)
+    55+79=  base: 142 x    evolved: 142 x    (true 134)
+    96-59=  base: 053 x    evolved: 053 x    (true 037)
+    94-90=  base: 084 x    evolved: 084 x    (true 004)
+
+  total time 88s; ledger written to ledger.json
