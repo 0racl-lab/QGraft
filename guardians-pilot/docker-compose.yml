@@ -1,0 +1,28 @@
+# Example: the QGraft sidecar next to a Qubic Lite node.
+# If you already run Lite with the Guardians script, start only the sidecar:
+#   docker compose up -d qgraft-sidecar
+services:
+  qubic-lite:
+    image: qubiccore/lite:latest
+    restart: unless-stopped
+    ports:
+      - "21841:21841"   # P2P
+      - "41841:41841"   # HTTP API
+    volumes:
+      - qubic-data:/qubic
+    profiles: ["with-lite"]
+
+  qgraft-sidecar:
+    build: .
+    image: qgraft-sidecar:pilot-v1
+    restart: unless-stopped
+    ports:
+      - "8471:8471"     # inference checks
+    read_only: true
+    cpus: "1.0"         # keep the Lite node's CPU time safe
+    mem_limit: 512m
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  qubic-data:

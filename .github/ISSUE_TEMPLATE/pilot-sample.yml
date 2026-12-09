@@ -1,0 +1,41 @@
+name: Pilot sample
+description: Share a guardians-pilot harness result from your machine
+title: "Pilot sample: <CPU model>"
+labels: ["pilot-sample"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping test determinism across real hardware.
+        Run `python3 harness.py` in `guardians-pilot/` and paste the JSON it writes.
+        The report contains no hostname, IP address, user name or operator seed.
+  - type: textarea
+    id: sample
+    attributes:
+      label: Sample JSON
+      description: Contents of samples/sample-*.json
+      render: json
+    validations:
+      required: true
+  - type: dropdown
+    id: matches
+    attributes:
+      label: Does your determinism_digest match the README?
+      options:
+        - "Yes"
+        - "No"
+        - "Not sure"
+    validations:
+      required: true
+  - type: checkboxes
+    id: setup
+    attributes:
+      label: Setup
+      options:
+        - label: Ran inside Docker
+        - label: A Lite node was running on the same machine
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else
+      description: Errors, odd timings, hardware details

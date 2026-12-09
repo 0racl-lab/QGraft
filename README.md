@@ -227,7 +227,7 @@ Phase 1 is next: pin down the integer-only spec and train a small home-grown mod
 | Phase | What | Gate to the next phase |
 |---|---|---|
 | 0 · Prototype | This repo: ternary model, seed lineages, commit-reveal tests, quorum verification; cheating miner and faulty computor caught | Met: protocol loop works end to end |
-| 1 · Spec + first model | Integer-only reference kernels, tokenizer and decoding spec, conformance tests; train the 125M Qubic ternary model | Bit-identical outputs across 3 CPU types and 2 operating systems |
+| 1 · Spec + first model | Integer-only reference kernels, tokenizer and decoding spec, conformance tests; train the 125M Qubic ternary model. Cross-machine determinism is being tested through the [Network Guardians pilot](guardians-pilot/README.md) | Bit-identical outputs across 3 CPU types and 2 operating systems |
 | 2 · Testnet market | Contract and node software on testnet: escrow, assignment, spot-checks, slashing, Oracle Machine snapshots; red-team cheating attempts | Every planted cheat caught; zero determinism faults |
 | 3 · Mainnet v1 | Deploy the contract via IPO; CCF-funded 500M model; narrow public tasks (contract agents, code checks); fees and bonds set by vote | Computor vote (451 of 676) on base model and parameters |
 | 4 · Evolution live | Staked test providers, evolved lineages, router, evolver royalties; 2B model; Aigarth/Neuraxon base-growing as a research track | Ongoing |
