@@ -220,6 +220,33 @@ Checking answers by re-running them means checkers see the prompt, so users choo
 
 Ternary integer models suit the Private tier unusually well: with public weights of -1, 0 or +1, most of the work is additions each node can do on its own share without talking to the others.
 
+## Private models
+
+Users can build their own private model on the home-grown base, trained on their own data, as long as private models run in the Local or Confidential tiers rather than the public, re-runnable one. Teaching a model private knowledge and adapting its behaviour are done differently:
+
+| Approach | Good for | Where it runs privately | Cost |
+|---|---|---|---|
+| Retrieval: the model looks up your documents at question time | Private facts: manuals, contracts, client records, internal docs | Your own machine; documents never leave it | Almost free; no training |
+| Fine-tuning: a short extra training run on your data, usually as a small add-on to the base weights | Your style, formats, terminology, specialist tasks | Your own GPU, or a rented one (the provider could see your data) | A few hours of one GPU for 125M–500M models |
+| Private lineage: QGraft evolution scored against your own tests | Steering behaviour towards your tasks | Only machines you control, because whoever scores it sees your tests | Cheap CPU time, but slow |
+
+For most users, retrieval plus a light fine-tune is the right combination: small models are weak at memorising facts but good at reading supplied documents. A private lineage is the QGraft-native extra: the private model is the public base plus a few hundred bytes of seeds that only the owner holds, and publishing just the hash of the seed list proves which model was used without revealing it.
+
+**Where a private model can run**
+
+- **Local:** the owner's machine runs the base, the private add-on and the documents. Fully private.
+- **Confidential:** a hardware enclave node runs it without the operator seeing weights or prompts; the chip vendor is trusted instead.
+- **Private (multi-party computation):** weights and prompts are split across several nodes so no single node sees them. Possible, but slower and dearer than splitting prompts alone.
+- **Not Public:** checking by re-running means checkers need the weights, and a model trained on private data can leak parts of that data through its answers, so its weights are private too.
+
+**What the network adds**
+
+- **Provenance:** commit the model's hash on-chain, then prove later which exact model produced an answer without revealing it.
+- **Training compute:** rent GPUs through the [GPU rental market](#gpu-rental-market-idea), or use your own hardware or a confidential tier for sensitive data.
+- **A market for specialist models:** owners can sell access to a private model through the Confidential tier without handing the model over.
+
+Data-protection law applies to anything trained on personal or client data (in the UK, UK GDPR). Running Local or in an enclave is the simplest way to stay compliant.
+
 ## Ecosystem and adoption
 
 The technology works in principle; the real test is whether people will host the model, pay for answers, and help build it. The framework gives every role a reason to show up and grows supply, demand and the model together.
