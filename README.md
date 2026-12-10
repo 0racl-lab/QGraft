@@ -248,7 +248,7 @@ Operators choose what their node contributes. One sidecar runs every mode they s
 | Evolve | Searches seed mutations to improve the model | Yes, tiny bandwidth | Computors rebuild from seeds and score on hidden tests | Royalties when seeds are used |
 | Prep | Cleans, deduplicates, filters and tokenizes open datasets into training shards | Yes, very parallel | Deterministic: the same input gives the same shard hash, so samples are re-run | Data bounties or grant budget |
 | Evaluate | Runs benchmarks and hidden tests on new checkpoints | Yes | The same job goes to 2–3 nodes; results must match | Per completed job |
-| GPU train (optional tier) | Takes part in gradient training | Only operators with GPUs | Weaker: staked, judged by whether checkpoints improve; not bit-identical | Milestone grants |
+| GPU train (optional tier) | Takes part in gradient training, or rents GPUs out through the [GPU rental market](#gpu-rental-market-idea) | Only operators with GPUs | Weaker: staked, judged by whether checkpoints improve; not bit-identical | Milestone grants or rental income |
 
 The Guardians pilot launches with Host and Prep, the two easiest to verify; the [pilot kit](guardians-pilot/README.md) already includes both. Gradient training stays centralised and milestone-funded at first, because verified decentralised gradient training is still an open research problem.
 
@@ -287,6 +287,51 @@ Qubic is the first customer. Early tasks are ones that need verifiable AI and su
 3. **Fee-funded.** As paid requests grow, subsidies taper and rewards shift from participation to verified answers delivered.
 
 The guiding rule from other decentralised compute networks: pay for verified useful work, never for loosely measured participation, because rewards that can be farmed attract farming instead of quality.
+
+## GPU rental market (idea)
+
+Training needs GPUs, and most node operators don't have them. A GPU rental market on Qubic would let anyone with GPUs rent them out for QU, with escrow, bonds and on-chain settlement. QGraft's training work would be its first customer, but any renter could use it.
+
+### How it would work
+
+1. **List.** A provider registers a machine: GPU model, count, memory, region and price per hour in QU, and posts a bond.
+2. **Book.** A renter books hours. The QU is locked in escrow in the contract, and the provider sends access details (an SSH or container endpoint) off-chain, encrypted to the renter's key. Only hashes go on-chain.
+3. **Run.** The renter uses the machine like any cloud GPU: training, fine-tuning, evaluation, rendering.
+4. **Prove service.** At random times during the rental, a checker sends the machine a short **challenge job**: an integer GPU calculation whose correct result hash is known in advance, run alongside the renter's work. A correct answer in time shows the machine is up and has roughly the GPU it claims. This is the same verify-by-recomputation idea as Host and Prep modes, applied to GPUs.
+5. **Settle.** Escrow pays the provider hour by hour for every hour whose challenges passed. Failed or missed challenges refund the renter for that hour and cost the provider part of its bond. A small protocol fee is burned.
+6. **Reputation.** Hours served, challenge pass rate and disputes build a public track record, which renters can filter on.
+
+### Smart contract pieces
+
+| Procedure | What it does |
+|---|---|
+| `ListMachine` / `UpdateMachine` / `Delist` | Register a machine and its price, post or withdraw the bond |
+| `Book` | Lock QU for a number of hours with a chosen machine |
+| `PostChallengeResult` | Checkers attest pass or fail for a challenge job |
+| `SettleHour` | Release one hour's payment, or refund it after a failed challenge |
+| `Dispute` | Renter flags a problem with a deposit; challenge evidence decides it |
+| `EndRental` | Close early: unused hours refunded, provider paid for hours served |
+
+Prices can be quoted in USD or GBP for convenience using the Price oracle and the FX rates from HttpRead, while payment stays in QU.
+
+### How it connects to QGraft
+
+- **Training bounties** and **milestone-funded training** rent their GPUs here, paying in QU, so money spent on the model stays in the Qubic economy.
+- **GPU owners** can rent out idle hours, join training bounties themselves, or run Evaluate jobs.
+- **Demand from day one:** the home-grown model's training runs give providers a first customer before the market has outside renters.
+
+### Hard parts
+
+- **Proving the GPU is real.** Challenge jobs catch machines that are offline or far weaker than claimed. They can't prove that every hour the renter got the GPU's full attention. Bonds, reputation and disputes cover the gap.
+- **Renter data on someone else's machine.** As with any cloud, the renter trusts the provider with their data. A later tier could use GPUs with confidential-computing modes, where the provider can't read the renter's memory.
+- **Disputes are partly subjective.** Challenge results decide clear cases ("the machine was down"); "it was slow" is harder. Keep disputes rare by paying hour by hour, so little is ever at stake at once.
+- **Competition.** Established decentralised GPU markets already exist. This one's edge is Qubic-native payment, verifiable challenge jobs, and built-in demand from QGraft.
+
+### Phasing
+
+1. **Listings and escrow:** QU payments, bonds, reputation, and renter confirmation of each hour.
+2. **Challenge jobs:** automatic hourly proof of service, so renters no longer need to confirm.
+3. **Confidential tier:** GPUs with confidential-computing modes for sensitive training data.
 
 ## Roadmap
 
