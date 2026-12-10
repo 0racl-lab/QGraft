@@ -131,7 +131,7 @@ One request runs in seven steps. The answer is usable at step 5; checking happen
 
 Cheating must lose money on average. With a check rate `p`, a slash `S` and a fee `F` that cheating saves, the rule is **S > F / p**. At p = 5% the slash must exceed 20 times the fee. A node bond sized at several thousand requests' worth of fees covers this with margin.
 
-- **Determinism is the foundation.** The spec pins one reference implementation (integer ternary kernels, fixed tokenizer, fixed decoding). Any float in the path breaks re-runnability, so none is allowed.
+- **Determinism is the foundation.** The spec pins one reference implementation (integer ternary kernels, fixed tokenizer, fixed decoding). Any float in the path breaks re-runnability, so none is allowed. The reference engine is plain C with no dependencies, so the same code builds for operating systems and for Qubic's bare-metal UEFI environment.
 - **Unpredictable assignment and sampling.** Both come from tick entropy revealed after the request is committed, so a node can't tell which answers will be checked.
 - **Commit first.** The node's output hash is recorded at settlement. It can't change its answer after learning it was sampled.
 - **Adaptive check rate.** New nodes start at a high check rate (for example 50%) and earn their way down to the base rate. One failed check resets them.
@@ -340,7 +340,7 @@ Phase 1 is next: pin down the integer-only spec and train a small home-grown mod
 | Phase | What | Gate to the next phase |
 |---|---|---|
 | 0 · Prototype | This repo: ternary model, seed lineages, commit-reveal tests, quorum verification; cheating miner and faulty computor caught | Met: protocol loop works end to end |
-| 1 · Spec + first model | Integer-only reference kernels, tokenizer and decoding spec, conformance tests; train the 125M Qubic ternary model. Cross-machine determinism is being tested through the [Network Guardians pilot](guardians-pilot/README.md) | Bit-identical outputs across 3 CPU types and 2 operating systems |
+| 1 · Spec + first model | Integer-only reference kernels, tokenizer and decoding spec, conformance tests; train the 125M Qubic ternary model. Cross-machine determinism is being tested through the [Network Guardians pilot](guardians-pilot/README.md) | Bit-identical outputs across 3 CPU types and every runtime the network uses: Linux and Docker for Lite-node sidecars, and a bare-metal UEFI build if computors re-check inside Core |
 | 2 · Testnet market | Contract and node software on testnet: escrow, assignment, spot-checks, slashing, Oracle Machine snapshots; red-team cheating attempts | Every planted cheat caught; zero determinism faults |
 | 3 · Mainnet v1 | Deploy the contract via IPO; CCF-funded 500M model; narrow public tasks (contract agents, code checks); fees and bonds set by vote | Computor vote (451 of 676) on base model and parameters |
 | 4 · Evolution live | Staked test providers, evolved lineages, router, evolver royalties; 2B model; Aigarth/Neuraxon base-growing as a research track | Ongoing |
