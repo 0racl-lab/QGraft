@@ -32,6 +32,7 @@ import urllib.request
 import numpy as np
 
 import qgraft_infer as Q
+import qgraft_prep as P
 
 FIXED_SEED = "qgraft-pilot-determinism-v1"
 HARNESS_VERSION = "pilot-v1"
@@ -78,6 +79,13 @@ def determinism(weights, mid):
     batch_s = time.perf_counter() - t0
     digest = hashlib.sha256("|".join(Q.output_hash(mid, p, o) for p, o in zip(prompts, outputs)).encode()).hexdigest()
     return digest, batch_s
+
+
+def prep_fixed():
+    docs = P.documents_from_seed(FIXED_SEED, 2000)
+    t0 = time.perf_counter()
+    out, stats = P.run_job(docs)
+    return out, round(time.perf_counter() - t0, 3), stats
 
 
 def single_latency(weights, n=200):
@@ -132,6 +140,10 @@ def main():
     print(f"digest      {digest}")
     print(f"batch       10,000 prompts in {batch_s:.2f} s")
 
+    prep_digest, prep_s, prep_stats = prep_fixed()
+    print(f"prep        {prep_digest}")
+    print(f"prep job    2,000 documents in {prep_s:.2f} s ({prep_stats['docs_kept']} kept, {prep_stats['tokens']} tokens)")
+
     lat = single_latency(weights)
     print(f"single      median {lat['median_ms']} ms, p95 {lat['p95_ms']} ms")
 
@@ -149,6 +161,7 @@ def main():
         "utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "model_id": mid,
         "determinism_digest": digest,
+        "prep_digest": prep_digest,
         "machine": {
             "cpu_model": cpu_model(),
             "cpu_flags": cpu_flags(),
@@ -160,7 +173,7 @@ def main():
             "lite_node_running": bool(args.lite_running),
         },
         "software": {"python": platform.python_version(), "numpy": np.__version__},
-        "timing": {"batch_10000_s": round(batch_s, 3), "single_prompt": lat},
+        "timing": {"batch_10000_s": round(batch_s, 3), "single_prompt": lat, "prep_2000_docs_s": prep_s},
         "peak_memory_mb": peak_mb,
         "sidecar_check": node,
     }

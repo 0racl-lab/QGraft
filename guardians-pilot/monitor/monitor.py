@@ -7,12 +7,14 @@ monitor.py - the Guardians side of the inference-check pilot.
   check     send random prompts to a node's sidecar and score the answers
   reveal    print the seed after the epoch so anyone can audit
   audit     recompute expected answers from a revealed seed and compare
+  prep      send a Prep-mode job (fresh random documents) and check its output hash
 
 Examples
   python3 monitor/monitor.py prepare --count 1000 --out epoch.json
   python3 monitor/monitor.py check --node http://127.0.0.1:8471 --epoch epoch.json --n 25
   python3 monitor/monitor.py reveal --epoch epoch.json
   python3 monitor/monitor.py audit --seed <hex> --commitment <hex> --epoch epoch.json
+  python3 monitor/monitor.py prep --node http://127.0.0.1:8471 --jobs 3 --docs 400
 
 The epoch file holds the secret seed: keep it on the monitor, publish only
 the commitment until the epoch is over.
@@ -30,6 +32,7 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import qgraft_infer as Q  # noqa: E402
+import qgraft_prep as P  # noqa: E402
 
 
 def commitment(seed_hex):
@@ -116,6 +119,30 @@ def cmd_audit(args):
     print("OK: every expected answer reproduces" if bad == 0 else f"FAIL: {bad} expected answers do not reproduce")
 
 
+def cmd_prep(args):
+    passed = 0
+    for j in range(args.jobs):
+        seed = secrets.token_hex(16)
+        docs = P.documents_from_seed(seed, args.docs)
+        expected, stats = P.run_job(docs)
+        req = urllib.request.Request(args.node.rstrip("/") + "/v1/prep",
+                                     data=json.dumps({"job_id": f"job-{j}", "documents": docs}).encode(),
+                                     headers={"Content-Type": "application/json"})
+        try:
+            t0 = time.monotonic()
+            with urllib.request.urlopen(req, timeout=args.timeout) as r:
+                body = json.loads(r.read())
+            dt = time.monotonic() - t0
+            ok = body.get("output_hash") == expected
+            passed += ok
+            print(f"job-{j}: {'pass' if ok else 'FAIL'} in {dt*1000:.0f} ms "
+                  f"(kept {stats['docs_kept']}/{stats['docs_in']}, {stats['duplicates']} dupes, "
+                  f"{stats['filtered']} filtered, {stats['tokens']} tokens)")
+        except (urllib.error.URLError, TimeoutError, ValueError, OSError) as e:
+            print(f"job-{j}: FAIL ({e})")
+    print(json.dumps({"node": args.node, "prep_jobs": args.jobs, "passed": passed}))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", default=Q.DEFAULT_MODEL_PATH)
@@ -127,8 +154,10 @@ def main():
     p = sub.add_parser("reveal"); p.add_argument("--epoch", default="epoch.json")
     p = sub.add_parser("audit"); p.add_argument("--seed", required=True); p.add_argument("--commitment", required=True)
     p.add_argument("--epoch", default="epoch.json")
+    p = sub.add_parser("prep"); p.add_argument("--node", required=True); p.add_argument("--jobs", type=int, default=3)
+    p.add_argument("--docs", type=int, default=400); p.add_argument("--timeout", type=float, default=10.0)
     args = ap.parse_args()
-    {"prepare": cmd_prepare, "check": cmd_check, "reveal": cmd_reveal, "audit": cmd_audit}[args.cmd](args)
+    {"prepare": cmd_prepare, "check": cmd_check, "reveal": cmd_reveal, "audit": cmd_audit, "prep": cmd_prep}[args.cmd](args)
 
 
 if __name__ == "__main__":

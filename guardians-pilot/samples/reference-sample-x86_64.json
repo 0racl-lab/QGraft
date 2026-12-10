@@ -1,11 +1,12 @@
 {
  "harness": "pilot-v1",
  "alias": "0racl-lab reference",
- "utc": "2026-12-09T23:29:21Z",
+ "utc": "2026-12-10T01:44:39Z",
  "model_id": "f4f053461466ac13f7f05200a7dc8f777db7473fd50f5ee45b0b6e4a0e12e698",
  "determinism_digest": "6a2582f58adb363eb2e8935906851363a288c847602e2ebb71f707ff6d835b42",
+ "prep_digest": "b8971b8785a9f7053f3483ef00f172d4b5809c4be46cbf6249a03c8fd53c4a14",
  "machine": {
-  "cpu_model": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+  "cpu_model": "Intel(R) Xeon(R) Processor @ 2.30GHz",
   "cpu_flags": [
    "avx2",
    "avx512bw",
@@ -24,18 +25,19 @@
   "numpy": "2.5.3"
  },
  "timing": {
-  "batch_10000_s": 0.412,
+  "batch_10000_s": 0.377,
   "single_prompt": {
-   "median_ms": 0.197,
-   "p95_ms": 0.234,
-   "max_ms": 0.389
-  }
+   "median_ms": 0.129,
+   "p95_ms": 0.171,
+   "max_ms": 0.36
+  },
+  "prep_2000_docs_s": 0.019
  },
- "peak_memory_mb": 151.3,
+ "peak_memory_mb": 151.4,
  "sidecar_check": {
   "checks": 25,
   "passed": 25,
   "errors": 0,
-  "median_ms": 1.05
+  "median_ms": 1.07
  }
 }

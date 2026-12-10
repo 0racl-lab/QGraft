@@ -238,6 +238,33 @@ The technology works in principle; the real test is whether people will host the
 
 Yes, if hosting pays more than it costs, needs no extra work, can't hurt their Guardians rewards and doesn't expose them legally. The small ternary model adds almost no cost to a machine already running a Lite node. The legal side is the hidden blocker: operators won't host a general chatbot under their name, so the market starts with narrow, public, testable tasks, approved models only, a verified safety filter and a per-category opt-out. The [Network Guardians pilot](guardians-pilot/README.md) tests the hosting side first.
 
+### Operator modes: host or train
+
+Operators choose what their node contributes. One sidecar runs every mode they switch on, serves paid inference first, and fills idle time with training work, so a node always has useful, paid work.
+
+| Mode | What the node does | Suits Lite-node CPUs? | How it's verified | How it's paid |
+|---|---|---|---|---|
+| Host | Answers inference requests | Yes | Spot re-runs, identical output | Node share of fees |
+| Evolve | Searches seed mutations to improve the model | Yes, tiny bandwidth | Computors rebuild from seeds and score on hidden tests | Royalties when seeds are used |
+| Prep | Cleans, deduplicates, filters and tokenizes open datasets into training shards | Yes, very parallel | Deterministic: the same input gives the same shard hash, so samples are re-run | Data bounties or grant budget |
+| Evaluate | Runs benchmarks and hidden tests on new checkpoints | Yes | The same job goes to 2–3 nodes; results must match | Per completed job |
+| GPU train (optional tier) | Takes part in gradient training | Only operators with GPUs | Weaker: staked, judged by whether checkpoints improve; not bit-identical | Milestone grants |
+
+The Guardians pilot launches with Host and Prep, the two easiest to verify; the [pilot kit](guardians-pilot/README.md) already includes both. Gradient training stays centralised and milestone-funded at first, because verified decentralised gradient training is still an open research problem.
+
+### Training with Hugging Face data
+
+Prep-mode nodes turn open Hugging Face datasets into verified training shards; GPU trainers then train on those shards. Every step is pinned by hash, so anyone can rebuild the training set and check it.
+
+1. **Tokenizer.** Train the project's tokenizer once on a sample of the chosen datasets, and publish it by hash.
+2. **Data manifest.** List each dataset (for example FineWeb-Edu and a licence-filtered code set) pinned to an exact Hub revision, with every file and its SHA-256, which the Hub already records. Publish the manifest and pin it with ContentRead.
+3. **Jobs.** Split the files into Prep jobs: dataset, revision, file and row range.
+4. **Prep.** A node downloads its file at the pinned revision, checks the file hash, runs the deterministic pipeline (normalise, filter, deduplicate, tokenize), publishes the shard (IPFS or mirrors) and reports its hash. A sample of jobs is re-run by other nodes.
+5. **Shard manifest.** The ordered list of verified shard hashes is the training set, published so anyone can reproduce it.
+6. **Training.** GPU trainers stream shards by hash into the PyTorch training run, publish each checkpoint by hash, Evaluate-mode nodes score the checkpoints, and milestone escrow releases funding.
+
+Dataset licences and the Hub's usage limits apply throughout; mirrors of the pinned files spread the download load.
+
 ### Building the home-grown model
 
 The model is built in the open, from open data, and the people who build it share in its success.

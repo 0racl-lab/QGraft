@@ -1,6 +1,11 @@
-# Guardians pilot: inference checks
+# Guardians pilot: Host and Prep modes
 
-A try-it-yourself kit for the proposal in [PROPOSAL.md](PROPOSAL.md): an opt-in **inference check** for Qubic Network Guardians. A small ternary AI model runs in a sidecar next to a Lite node, and the monitor checks it by sending a prompt and comparing the answer's hash with the known right one.
+A try-it-yourself kit for the proposal in [PROPOSAL.md](PROPOSAL.md). One sidecar runs next to a Lite node and offers two opt-in modes:
+
+- **Host:** a small ternary AI model answers inference checks. The monitor sends a prompt and compares the answer's hash with the known right one.
+- **Prep:** the node runs deterministic data-prep jobs (normalise, filter, deduplicate, tokenize) that turn raw text into training shards for the home-grown model. The monitor re-runs a job and compares the shard hash.
+
+Both are verified the same way: the same input gives the same hash on every honest machine.
 
 Everything here runs on a normal CPU. No GPU, no change to the Lite node, no smart contract.
 
@@ -12,7 +17,8 @@ Everything here runs on a normal CPU. No GPU, no change to the Lite node, no sma
 | `monitor/monitor.py` | The Guardians side: prepare an epoch, check nodes, reveal and audit |
 | `harness.py` | Collects an anonymous sample from your machine (optional to share) |
 | `determinism_test.py` | One-line cross-machine determinism check |
-| `qgraft_infer.py` | Reference integer-only inference, shared by all of the above |
+| `qgraft_infer.py` | Reference integer-only inference (Host mode) |
+| `qgraft_prep.py` | Reference data-prep pipeline (Prep mode) |
 | `model/model.npz` | The demo model (about 100 KB) |
 | `samples/` | Submitted samples, plus a reference sample |
 
@@ -20,6 +26,7 @@ Everything here runs on a normal CPU. No GPU, no change to the Lite node, no sma
 >
 > **Model id:** `f4f053461466ac13f7f05200a7dc8f777db7473fd50f5ee45b0b6e4a0e12e698`
 > **Determinism digest** (10,000 fixed prompts): `6a2582f58adb363eb2e8935906851363a288c847602e2ebb71f707ff6d835b42`
+> **Prep digest** (one fixed 2,000-document job): `b8971b8785a9f7053f3483ef00f172d4b5809c4be46cbf6249a03c8fd53c4a14`
 
 ---
 
@@ -40,6 +47,8 @@ docker compose up -d qgraft-sidecar
 ```
 
 Or Lite and the sidecar together: `docker compose --profile with-lite up -d`.
+
+Both modes are on by default. Choose with `QGRAFT_MODES`, e.g. `-e QGRAFT_MODES=host` or `-e QGRAFT_MODES=prep`.
 
 Check it:
 
@@ -65,7 +74,7 @@ python3 harness.py --lite-running                     # flag that a Lite node wa
 docker run --rm qgraft-sidecar:pilot-v1 python harness.py
 ```
 
-It writes `samples/sample-<digest>-<time>.json`. **Your digest should equal the one above.** If it doesn't, that's exactly what we want to know.
+It writes `samples/sample-<digest>-<time>.json`. **Both your digests should equal the ones above.** If it doesn't, that's exactly what we want to know.
 
 The report contains the CPU model and flags, core count, RAM, OS, Python and numpy versions, the digest, timings and peak memory. It does **not** contain your hostname, IP address, user name or operator seed. Sharing is optional: open a **Pilot sample** issue, or a pull request adding the file to `samples/`.
 
@@ -87,13 +96,24 @@ python3 monitor/monitor.py audit --seed <seed> --commitment <commitment> --epoch
 
 The monitor never runs the model during checks; it only compares hashes. Preparing 1,000 expected answers takes well under a second.
 
+Prep mode:
+
+```bash
+python3 monitor/monitor.py prep --node http://NODE_IP:8471 --jobs 3 --docs 400
+#   job-0: pass in 22 ms (kept 244/400, 39 dupes, 117 filtered, 55829 tokens)
+#   {"node": "...", "prep_jobs": 3, "passed": 3}
+```
+
+Pilot Prep jobs carry their documents inside the request (synthetic, licence-free text with planted duplicates and junk). Real jobs would point at a chunk of an open Hugging Face dataset, pinned by revision and file hash, and use the project's trained tokenizer; see "Training with Hugging Face data" in the main README.
+
 ## What's been tested
 
 On the reference machine (Intel Xeon, AVX2/AVX512, Linux), outside Docker:
 
-- Sidecar health, inference and input validation (malformed prompts are rejected).
+- Sidecar health, inference and input validation (malformed prompts and jobs are rejected).
+- Prep mode: 3/3 jobs verified; switching a mode off disables its endpoint.
 - Monitor `prepare` → `check` (25/25 passed, median 1.1 ms) → `reveal` → `audit` (all expected answers reproduce).
-- The same determinism digest with numpy 2.5.3 and with numpy 2.1.3 (the version pinned in the image).
+- The same determinism and Prep digests with numpy 2.5.3 and with numpy 2.1.3 (the version pinned in the image).
 - Harness end to end; see [`samples/reference-sample-x86_64.json`](samples/reference-sample-x86_64.json).
 
 Not yet tested: building and running the Docker image, ARM machines, AMD CPUs, and running alongside a live Lite node. That's what samples are for.

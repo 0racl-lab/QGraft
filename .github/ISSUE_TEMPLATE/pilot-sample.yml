@@ -20,7 +20,7 @@ body:
   - type: dropdown
     id: matches
     attributes:
-      label: Does your determinism_digest match the README?
+      label: Do your determinism_digest and prep_digest match the README?
       options:
         - "Yes"
         - "No"

@@ -48,6 +48,10 @@ The change is small on both sides, and operators who don't opt in are unaffected
 - Expected footprint: a 125M ternary model is about 25 MB on disk and well under 1 GB of RAM while running. Each check takes a fraction of a CPU-second on Lite-class hardware. These are estimates to confirm in the pilot.
 - No new identity: the sidecar answers under the node's existing operator ID, so the one-node-per-IP and one-type-per-operator rules stay as they are.
 
+## An optional second mode: Prep
+
+The same sidecar can also run **Prep** jobs: deterministic data preparation (normalise, filter, deduplicate, tokenize) that turns open datasets into training shards for the home-grown model. A job's output hash is identical on every honest machine, so the monitor verifies it by re-running a sample, exactly like an inference check. It gives operators useful work that helps build the model before there is any demand for answers. The pilot kit includes it; it can be scored later, or simply left on as a contribution.
+
 ## Scoring proposal
 
 Start the inference check as a bonus, so no operator loses rewards by not opting in during the pilot. Fold it into the main score only once it has proven reliable.
