@@ -95,17 +95,17 @@ These are design decisions still to settle, with the current leaning:
 
 ## Smart contract sketch
 
-[`contracts/QGraft.h`](contracts/QGraft.h) is the inference contract written as a Qubic QPI contract, assuming ContentRead and HttpRead are live. It follows qubic/core contract conventions and the FeedRegistry contract in qubic-oracle-designs. It is a **design sketch**: not compiled against qubic/core and not reviewed. A GitHub Action runs Qubic's `contract-verify` tool on it at every push.
+[`contracts/QGraft.h`](contracts/QGraft.h) is the inference marketplace written as a Qubic QPI contract, assuming ContentRead and HttpRead are live. It follows qubic/core contract conventions and the FeedRegistry contract in qubic-oracle-designs. It is a **design sketch**: not compiled against qubic/core and not reviewed. A GitHub Action runs Qubic's `contract-verify` tool on it at every push.
 
 | Area | Procedures | What they do |
 |---|---|---|
-| Model registry | `ProposeModel` + ContentRead callback | Register a base model as up to 32 shard hashes (each ≤ 64 MiB) plus a spec hash; ContentRead confirms every shard is retrievable; a shareholder vote activates it. Each epoch one random shard is re-checked. |
-| Nodes | `RegisterNode`, `ExitNode` | Post or top up a bond; leaving releases the bond only after every answer could still be checked |
-| Inference | `RequestInference` + HttpRead callback, `SubmitAnswer`, `ExpireRequest` | Escrow the fee, optionally lock an HttpRead snapshot into the input, assign a node by tick entropy, settle and split the fee, sample answers for re-runs, refund and penalise on timeout |
-| Checking | `AttestCheck` | Computors attest the output hash they got by re-running; at 451 agreeing, the node passes (its check rate decays) or is slashed (requester refunded) |
-| Evolution | `CommitHiddenTests`, `SubmitLineage`, `RevealHiddenTests`, `AttestEvolution` | Quorum commit to hidden tests, miners submit seed extensions with a deposit, reveal, computors attest re-scores; at epoch end the best verified submission that beats the champion is grafted on |
-| Governance | `SetShareholderProposal` | Yes/no votes to activate a model, open a lineage, or change fees, split, bond, check rate and slash size |
-| Read-only | `GetInfo`, `GetModel`, `GetLineage`, `GetRequest`, `GetNode` | What nodes and checkers need to rebuild a lineage and re-run a request |
+| Model registry | `ProposeModel` + ContentRead callback | Register a model as up to 32 shard hashes (each ≤ 64 MiB), its certified integer engine, licence and optional creator royalty; ContentRead confirms every shard is retrievable; a shareholder vote activates it. Many models can be active. One random shard of one active model is re-checked each epoch. |
+| Nodes | `RegisterNode`, `SetHosting`, `ExitNode` | Post a bond; choose which models to host and the ask per 1,000 output tokens for each; leave with the bond released only after every answer could still be checked |
+| Inference | `RequestInference` + HttpRead callback, `SubmitAnswer`, `ExpireRequest` | Pick a model, optional lineage, token limit and maximum price; optionally lock an HttpRead snapshot into the input; a host is picked at random among those at or below the price; the requester pays the host's ask for tokens actually produced and gets the rest of the escrow back |
+| Checking | `PeerCheck`, `AttestCheck` | A sampled answer is re-run first by another host of the same model; agreement pays the peer; a mismatch or a silent peer goes to a 451-computor quorum, which slashes whoever was wrong; a peer that catches a cheat earns half the slash |
+| Evolution | `CommitHiddenTests`, `SubmitLineage`, `RevealHiddenTests`, `AttestChampion`, `AttestEvolution` | Quorum commit to hidden tests; miners submit seed extensions with a deposit; reveal; computors attest the champion's and every submission's score on the same tests; at epoch end the best verified submission that beats the champion is grafted on |
+| Governance | `SetShareholderProposal` | Yes/no votes to activate or retire a model, open or close a lineage (bound to one model), or change minimum ask, minimum fee, split, bond, check rate and slash size |
+| Read-only | `GetInfo`, `GetModel`, `GetModelMarket`, `GetLineage`, `GetRequest`, `GetNode` | What users, nodes and checkers need, including each model's host count and cheapest and dearest ask |
 
 At epoch end the contract pays royalties per live seed, returns honest miners' deposits, pays the verifier pool to computors in proportion to their attestations, and pays shareholder dividends if a vote has turned them on.
 
@@ -113,19 +113,20 @@ At epoch end the contract pays royalties per live seed, returns honest miners' d
 
 - **Entropy source.** The sketch uses the previous tick's spectrum digest; the core team should confirm the preferred QPI entropy call.
 - **Sampling timing.** A node chooses which tick it submits in, so the sample should be drawn one tick after settlement.
+- **Silent peers.** A peer that ignores its check duty is currently only replaced by computors; it should pay a small penalty.
 - **Royalty transfers.** One transfer per seed is simple but wasteful; aggregate per author.
 
 ## Request flow
 
 One request runs in seven steps. The answer is usable at step 5; checking happens afterwards and only punishes, it never delays.
 
-1. **Request.** A user or contract calls the inference contract with a prompt hash, max tokens and a locked fee. The prompt itself goes to the assigned node off-chain.
+1. **Request.** A user or contract calls the inference contract with a prompt hash, the model (and optionally a lineage of it), max tokens, a maximum price per 1,000 tokens and the matching escrow. The prompt itself goes to the assigned node off-chain.
 2. **Oracle snapshot (optional).** If the prompt needs outside data (a price, a result), the contract first queries an Oracle Machine. The reply's hash is locked into the request, so the input is now fixed: prompt + model hash + lineage + oracle snapshot.
-3. **Assignment.** Tick entropy picks one inference node from the staked set. Nobody can choose which requests they serve.
+3. **Assignment.** Tick entropy picks one node among the hosts of that model asking no more than the maximum price. Nobody can choose which requests they serve.
 4. **Inference.** The node runs the approved ternary model with greedy (or seeded) decoding and returns the answer plus a hash of its output.
-5. **Settlement.** The contract releases the fee split. If the node misses the deadline (N ticks), the user is refunded, the request is reassigned and the node takes a small penalty.
-6. **Spot-check.** For a random sample of settled requests (for example 5%), tick entropy picks k computors to re-run the exact input and compare output hashes.
-7. **Dispute.** A mismatch escalates to quorum (451 of 676). If the node was wrong, its bond is slashed and the user is refunded; a false accuser loses its challenge deposit.
+5. **Settlement.** The node commits its output hash and token count. The requester pays the node's ask for the tokens produced, the fee is split, and the rest of the escrow is refunded. If the node misses the deadline (N ticks), the user is refunded and the node takes a small penalty.
+6. **Spot-check.** For a random sample of settled requests (for example 5%), tick entropy picks another host of the same model to re-run the exact input and compare the committed output and token count.
+7. **Dispute.** A mismatch, or a peer that doesn't answer, escalates to a computor quorum (451 of 676). If the node was wrong, its bond is slashed, the user is refunded and the peer earns half the slash; if the peer was wrong, the peer is slashed.
 
 ## Verification and penalties
 
@@ -140,21 +141,48 @@ Cheating must lose money on average. With a check rate `p`, a slash `S` and a fe
 
 ## Economics
 
-Every fee is escrowed, then split four ways; the burn makes self-dealing a guaranteed loss. The percentages are illustrative starting points for a computor vote, not tested numbers.
+Every fee is escrowed, then split up to five ways; the burn makes self-dealing a guaranteed loss. The percentages are illustrative starting points for a computor vote, not tested numbers.
 
 | Share | Goes to | Why it exists |
 |---|---|---|
 | 60% | Serving inference node | Pays for the CPU work |
 | 10% | Verifier pool | Pays computors for spot-checks, in proportion to attestations |
 | 10% | Evolver royalty | Split among the miners whose seeds are in the live lineage, by seed count |
-| 20% | Burn | Makes fake requests to yourself cost 20% of every fee |
+| 0–10% | Model creator | Optional royalty set per model when it is proposed |
+| the rest (10–20%) | Burn | Makes fake requests to yourself cost money on every fee |
 
 Oracle fees are not part of the split. When a request needs an Oracle Machine snapshot, the requester pays the oracle's fee on top, and Qubic destroys it when the query is sent; oracle-machine operators (computors) earn through their revenue score instead.
 
-- **Pricing.** A fee per output token, set by computor vote each epoch, with a minimum fee per request to price spam.
+- **Pricing.** Each host sets its own ask per 1,000 output tokens for each model it hosts (see [Model marketplace](#model-marketplace)); a vote sets only a minimum ask and a minimum fee per request to price spam.
 - **Bonds.** Inference nodes post a bond in QU to join the assignment set; slashes come out of it. Challengers post a smaller deposit, lost on a false accusation.
 - **Evolver royalties.** Paying per use rather than once per win rewards seeds that keep being useful, and stops royalties when a lineage is retired.
 - **Contract funding.** The contract still goes through a Qubic IPO to be deployed, but IPO proceeds are always burned, so the IPO raises nothing for development or model training. Build and training costs need their own source, such as a Computor Controlled Fund proposal. IPO shareholders are paid afterwards from the contract's ongoing fees, and any shareholder dividend is carved out of the burn share by vote.
+
+## Model marketplace
+
+QGraft is not tied to one model. Many approved models can be live at once, node operators choose which to host, and users choose which to buy. The home-grown model is one competitor among several, and the market can launch on certified outside models while it trains.
+
+- **Approved models.** Each model is registered by its shard hashes, licence and a certified integer reference engine, then activated by shareholder vote. Only licences that allow commercial hosting are accepted, such as MIT or Apache 2.0.
+- **Hosts set prices.** A node declares which models it hosts and its ask per 1,000 output tokens for each. A Lite-class CPU might host the home-grown model and a BitNet port; a GPU machine might add a much larger model.
+- **Users pick a model and a price ceiling.** The contract picks a host at random among those at or below the ceiling, so users and hosts can't collude, and charges the host's ask for the tokens actually produced.
+- **Tokens are verified too.** The committed output covers the answer and its token count, so spot-checks confirm billing as well as the answer.
+- **Creators can earn.** Each model can carry a creator royalty of up to 10% of each fee, paid to whoever trained it: the home-grown model's curators and trainers, or an outside creator.
+- **Price discovery.** `GetModelMarket` shows each model's host count and its cheapest and dearest ask.
+
+### Which models qualify
+
+| Class | What qualifies | How it's checked | Market |
+|---|---|---|---|
+| Verified | Models with a certified integer engine: the home-grown model, integer ports of BitNet or Bonsai | Spot re-runs by peers, computor disputes, slashing | Full market: escrow, bonds, royalties |
+| Unverified | Models that can't run deterministically | Reputation only | Not allowed at launch |
+
+Outside 1-bit and ternary models are natural candidates: BitNet b1.58 (MIT) and PrismML's Bonsai family (Apache 2.0, binary weights with group scaling, 8B in about 1.15 GB). Both ship with floating-point software, so each needs a Qubic integer port with conformance tests before it can join the verified market. That is the same work as the BitNet fast track.
+
+### Trade-offs
+
+- **Checkers need the model they check.** Peer checks are done by other hosts of the same model, with computors only resolving disputes, so no single checker has to store every model.
+- **Liquidity spreads out.** Many models means fewer hosts each; start with a handful and let demand decide which grow.
+- **Integer ports are real work.** Each outside model needs its own certified port before it can be verified.
 
 ## Model lifecycle
 
@@ -205,7 +233,7 @@ Each lineage's **champion** is the public base model plus an ordered seed list. 
 4. **Re-score.** Computors rebuild every submission from base + seeds and attest, by a 451 quorum: whether the practice claim reproduces (if not, the deposit is burned), its hidden-test score, and whether it passes guard and safety tests.
 5. **Select.** The winner is the verified submission with the best hidden score that was built on the current champion, passed guard and safety tests, and beats the champion **on the same hidden set**. Its seeds are appended and its miner is recorded as their author.
 
-The champion must be re-scored on each epoch's hidden tests, as the prototype does; the contract sketch still compares against the previous epoch's score and needs that change.
+The champion is re-scored on each epoch's hidden tests, as in the prototype: computors attest it with `AttestChampion`, and no submission is grafted in an epoch where the champion's score wasn't attested.
 
 ### Path A: miners as contract users (no core change)
 
