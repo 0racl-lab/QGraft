@@ -191,6 +191,64 @@ If speed matters more than purity, the market can launch on Microsoft's open Bit
 
 On the roadmap, the fast track merges Phase 1's model work into the spec work: Phase 2 testnet can start once the integer kernels run BitNet's weights bit-identically. The 125M and 500M home-grown models then train in parallel and replace it in Phase 3 or 4.
 
+## Miners
+
+Miners are the evolution engine: they search for seeds that improve a champion lineage and are paid royalties whenever their seeds are used. There are two ways to integrate them. Path A works today with no core change; Path B makes QGraft part of Qubic's own useful proof-of-work and needs the core team.
+
+### How a champion is selected
+
+Each lineage's **champion** is the public base model plus an ordered seed list. One selection round runs per lineage per epoch:
+
+1. **Commit.** Computors agree by quorum on the hash of this epoch's secret hidden tests.
+2. **Mine.** Miners start from the champion, search on the public practice set, and submit seed extensions with a claimed practice score and a deposit.
+3. **Reveal.** The secret is revealed and checked against the committed hash.
+4. **Re-score.** Computors rebuild every submission from base + seeds and attest, by a 451 quorum: whether the practice claim reproduces (if not, the deposit is burned), its hidden-test score, and whether it passes guard and safety tests.
+5. **Select.** The winner is the verified submission with the best hidden score that was built on the current champion, passed guard and safety tests, and beats the champion **on the same hidden set**. Its seeds are appended and its miner is recorded as their author.
+
+The champion must be re-scored on each epoch's hidden tests, as the prototype does; the contract sketch still compares against the previous epoch's score and needs that change.
+
+### Path A: miners as contract users (no core change)
+
+A QGraft miner is a program anyone can run. It uses the QGraft contract like any other user, and is independent of Qubic's mining score.
+
+Each epoch the miner client:
+
+1. **Syncs the champion.** Reads the lineage with `GetLineage` (through a Bob node's JSON-RPC or the operator's own Lite node), downloads the base weights by hash from mirrors, and rebuilds the champion locally by replaying the seeds. Every miner gets exactly the same model.
+2. **Fetches the practice set**, published by hash and pinned with ContentRead.
+3. **Searches** on all CPU cores: generate a seed, apply its trit flips, score the mutant on the practice set with the integer engine, keep it if it improves.
+4. **Submits** up to 32 winning seeds and the claimed score as a signed `SubmitLineage` transaction with the deposit.
+5. **Earns royalties** every epoch its seeds stay in the champion.
+
+Engineering that matters for speed:
+
+- **Partial recomputation.** A flip in a later layer leaves earlier layers unchanged, so the miner caches activations and recomputes only from the mutated layer onward.
+- **Batched integer kernels.** Prompts are scored in batches with AVX2/AVX512 integer code, the hardware Qubic miners already run.
+- **Better search over time.** Move from one-at-a-time hill-climbing to evolution strategies: many seeded mutations combined into one update, still seed-encoded and still verifiable.
+
+### Pools
+
+Only one submission per lineage wins each epoch, so solo miners working on the same champion waste effort. A QGraft pool:
+
+- **splits the seed space** between members so no one searches the same seeds;
+- **merges members' improvements** into one stronger submission;
+- **shares royalties by contributed seeds**, off-chain or by listing each member as the author of their own seeds, which the contract already records per seed.
+
+A small protocol addition helps too: a losing submission can **rebase** onto the new champion in the next epoch, so good seeds found against an older champion aren't lost.
+
+### Path B: QGraft inside Qubic's useful proof-of-work (long term)
+
+Qubic already rotates its miners between tasks: Aigarth training and, more recently, external coins such as Monero and Dogecoin. QGraft evolution could become another task in that rotation:
+
+- Each epoch's mining seed would define the QGraft search.
+- Seeds that improve a champion would count as **solutions** towards mining score, as Aigarth solutions do today.
+- Computors already verify solutions, and QGraft solutions are cheap to check: rebuild and re-score.
+
+This puts the whole Qubic mining base to work on the model. It also changes how computors are elected and paid, so it needs CFB, the core team and a computor vote. The route is to prove Path A first, with data showing that seeds really improve models and that scoring can't be gamed, then propose Path B.
+
+### What miners weigh up
+
+Under Path A, miners compare QGraft royalties with what ordinary Qubic mining pays per CPU-hour. Early royalties will be small while paid demand is low, so Path A starts as a community effort, possibly topped up by grants, until inference fees grow. Path B removes the trade-off by making QGraft part of the work miners are already paid for.
+
 ## Governance and safety
 
 Computors vote on the slow, high-stakes choices; everything that happens per epoch is automatic and rule-bound. The biggest political risk is capture of the hidden tests, because whoever writes the tests steers the model.
