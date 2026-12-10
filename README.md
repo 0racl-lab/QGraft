@@ -277,6 +277,49 @@ This puts the whole Qubic mining base to work on the model. It also changes how 
 
 Under Path A, miners compare QGraft royalties with what ordinary Qubic mining pays per CPU-hour. Early royalties will be small while paid demand is low, so Path A starts as a community effort, possibly topped up by grants, until inference fees grow. Path B removes the trade-off by making QGraft part of the work miners are already paid for.
 
+## Tests and generators
+
+Hidden tests decide which lineage wins, so whoever writes them steers the model. QGraft keeps that power spread out and the human workload small by having people write **test generators**, not tests: small programs that produce endless fresh tasks from a seed, each with an answer that can be checked automatically.
+
+### How a generator works
+
+1. **A generator is published by hash.** Its code, task format and checking rule are public and pinned, so anyone can inspect and audit it.
+2. **Each epoch uses a secret seed.** The hidden-test seed is committed by hash before mining starts (`CommitHiddenTests`) and revealed afterwards (`RevealHiddenTests`).
+3. **The seed produces this epoch's tests.** Running the generator on the revealed seed creates a brand-new hidden test set that nobody has seen. Computors score the champion and every submission on it, then attest the results.
+4. **Anyone can audit.** With the seed and the generator, anyone can rebuild the exact test set and re-check every score.
+
+Because the questions are new every epoch, miners can only get better at the underlying skill; they can't memorise answers. The generator code being public is fine for the same reason. The Guardians pilot already works this way: its prompts come from a committed secret seed.
+
+### Kinds of generators
+
+| Kind | Example tasks | How answers are checked |
+|---|---|---|
+| Exact answers | Arithmetic, unit conversions, logic puzzles, date maths | Compare with the computed answer |
+| Code with unit tests | Small functions with hidden test cases | Run the tests in a sandbox |
+| Qubic contracts | Write or fix a QPI procedure against a spec | Compile and run a contract test harness |
+| Structured extraction | Turn oracle data or documents into fixed fields | Compare fields exactly |
+| Safety | Requests the model must refuse or handle carefully | Fixed refusal and handling rules |
+| Guard | Skills a lineage must not lose while specialising | The other kinds, at a minimum pass rate |
+
+Open-ended chat quality is the hard case: it needs a judge, and a judge model brings back the trust problem. QGraft starts with tasks that have objectively checkable answers and adds judged tasks only once there is a trusted, deterministic way to score them.
+
+### Where human work is still needed
+
+- **Designing new generators** when the model needs a new skill.
+- **Writing and reviewing safety tests**, which encode judgement rather than computable answers.
+- **Checking that generators measure what matters**, since anything that is scored gets gamed. Generators are reviewed, versioned and retired when they stop being useful.
+- **Judging challenges** when someone shows a generator produces wrong or unfair tasks.
+
+That work is done by **staked test providers**, who post a bond, are approved by vote, and are paid each time their generator is used for an epoch. In practice that means the community: developers adding Qubic contract tasks, educators adding maths, security people adding safety tests.
+
+### Sources to avoid or treat carefully
+
+- **Public benchmarks** are useful as extra checks but may already be in the training data, so they never decide champions alone.
+- **Tests written by commercial models** may breach those providers' terms and undermine the home-grown story.
+- **Tests written by the model being evolved** risk the model grading itself.
+
+Once good generators exist, the evolution loop runs on its own. People set the direction (which skills, which safety lines) and maintain the generators instead of hand-writing tests every week. New base models are the exception: they still come from engineers running training (see [Model lifecycle](#model-lifecycle)).
+
 ## Governance and safety
 
 Computors vote on the slow, high-stakes choices; everything that happens per epoch is automatic and rule-bound. The biggest political risk is capture of the hidden tests, because whoever writes the tests steers the model.
@@ -289,7 +332,7 @@ Computors vote on the slow, high-stakes choices; everything that happens per epo
 | Champion lineage | Automatic: hidden-test results | Every epoch |
 | Which requests a node serves | Automatic: tick entropy | Every request |
 
-**Keeping the tests honest.** Tests come from several independent, staked providers. Each epoch's set is commit-reveal and retired after one use. Anyone can challenge a broken or biased test with a deposit.
+**Keeping the tests honest.** Tests come from several independent, staked providers' generators (see [Tests and generators](#tests-and-generators)). Each epoch's set is commit-reveal and retired after one use. Anyone can challenge a broken or biased test with a deposit.
 
 **Content and legal exposure.** Node operators are identifiable people in real jurisdictions. Only quorum-approved model hashes may run. A safety filter runs inside the deterministic pipeline, so it is verified like everything else. Safety tests are part of every champion selection, so evolution cannot quietly remove refusals. Nodes may declare categories they won't serve each epoch.
 
