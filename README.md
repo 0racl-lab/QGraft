@@ -101,12 +101,12 @@ These are design decisions still to settle, with the current leaning:
 |---|---|---|
 | Model registry | `ProposeModel` + [ContentRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/content-read.md) callback | Register a model as up to 32 shard hashes (each ≤ 64 MiB), its certified integer engine, licence and optional creator royalty; [ContentRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/content-read.md) confirms every shard is retrievable; a shareholder vote activates it. Many models can be active. One random shard of one active model is re-checked each epoch. |
 | Operators and nodes | `RegisterOperator`, `RegisterNode`, `SetHosting`, `SetCapacity`, `ExitNode` | Register once as an operator with a bond, then add nodes under it, each with its own bond; choose which models to host and the ask per 1,000 output tokens for each; cap concurrent sessions; leave with the bond released only after open sessions are closed and every answer could still be checked |
-| Sessions (chat) | `OpenSession`, `SettleBatch`, `RevealReceipt`, `ExpireSample`, `CloseSession`, `FinalizeSession` | One transaction opens a session with a budget and a random host; queries then run off-chain with user-signed receipts; the host settles the latest signed state in batches; sampled receipts are revealed with Merkle proofs and checked; unused budget is refunded on close (see [Routing and scaling](#routing-and-scaling)) |
-| Single requests | `RequestInference` + [HttpRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/http-read.md) callback, `SubmitAnswer`, `ExpireRequest` | One-off queries, and the path for queries that need an [HttpRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/http-read.md) snapshot locked into the input; the requester pays the host's ask for tokens actually produced and gets the rest of the escrow back |
-| Checking | `PeerCheck`, `AttestCheck` | One check record per sampled answer, from either path. It is re-run first by another host of the same model; agreement pays the peer; a mismatch or a silent peer goes to a 451-computor quorum, which slashes whoever was wrong; a peer that catches a cheat earns half the slash |
+| Sessions (chat) | `OpenSession`, `SettleBatch`, `RevealReceipt`, `ExpireSample`, `CloseSession`, `FinalizeSession` | One transaction opens a session with a budget and a random node; queries then run off-chain with user-signed receipts; the node settles the latest signed state in batches; sampled receipts are revealed with Merkle proofs and checked; unused budget is refunded on close (see [Routing and scaling](#routing-and-scaling)) |
+| Single requests | `RequestInference` + [HttpRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/http-read.md) callback, `SubmitAnswer`, `ExpireRequest` | One-off queries, and the path for queries that need an [HttpRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/http-read.md) snapshot locked into the input; the requester pays the node's ask for tokens actually produced and gets the rest of the escrow back |
+| Checking | `PeerCheck`, `AttestCheck` | One check record per sampled answer, from either path. It is re-run first by another node hosting the same model; agreement pays the peer; a mismatch or a silent peer goes to a 451-computor quorum, which slashes whoever was wrong; a peer that catches a cheat earns half the slash |
 | Evolution | `CommitHiddenTests`, `SubmitLineage`, `RevealHiddenTests`, `AttestChampion`, `AttestEvolution` | Quorum commit to hidden tests; miners submit seed extensions with a deposit; reveal; computors attest the champion's and every submission's score on the same tests; at epoch end the best verified submission that beats the champion is grafted on |
 | Governance | `SetShareholderProposal` | Yes/no votes to activate or retire a model, open or close a lineage (bound to one model), or change minimum ask, minimum fee, split, bond, check rate and slash size |
-| Read-only | `GetInfo`, `GetModel`, `GetModelMarket`, `GetLineage`, `GetRequest`, `GetSession`, `GetSample`, `GetCheck`, `GetOperator`, `GetNode` | What users, nodes and checkers need, including each model's host count and cheapest and dearest ask |
+| Read-only | `GetInfo`, `GetModel`, `GetModelMarket`, `GetLineage`, `GetRequest`, `GetSession`, `GetSample`, `GetCheck`, `GetOperator`, `GetNode` | What users, nodes and checkers need, including how many nodes host each model and cheapest and dearest ask |
 
 At epoch end the contract pays royalties per live seed, returns honest miners' deposits, pays the verifier pool to computors in proportion to their attestations, and pays shareholder dividends if a vote has turned them on.
 
@@ -126,42 +126,42 @@ One request runs in seven steps. The answer is usable at step 5; checking happen
 
 1. **Request.** A user or contract calls the inference contract with a prompt hash, the model (and optionally a lineage of it), max tokens, a maximum price per 1,000 tokens and the matching escrow. The prompt itself goes to the assigned node off-chain.
 2. **Oracle snapshot (optional).** If the prompt needs outside data (a price, a result), the contract first queries an Oracle Machine. The reply's hash is locked into the request, so the input is now fixed: prompt + model hash + lineage + oracle snapshot.
-3. **Assignment.** Tick entropy picks one node among the hosts of that model asking no more than the maximum price. Nobody can choose which requests they serve.
+3. **Assignment.** Tick entropy picks one node among those hosting that model and asking no more than the maximum price. Nobody can choose which requests they serve.
 4. **Inference.** The node runs the approved ternary model with greedy (or seeded) decoding and returns the answer plus a hash of its output.
 5. **Settlement.** The node commits its output hash and token count. The requester pays the node's ask for the tokens produced, the fee is split, and the rest of the escrow is refunded. If the node misses the deadline (N ticks), the user is refunded and the node takes a small penalty.
-6. **Spot-check.** For a random sample of settled requests (for example 5%), tick entropy picks another host of the same model to re-run the exact input and compare the committed output and token count.
+6. **Spot-check.** For a random sample of settled requests (for example 5%), tick entropy picks another node hosting the same model to re-run the exact input and compare the committed output and token count.
 7. **Dispute.** A mismatch, or a peer that doesn't answer, escalates to a computor quorum (451 of 676). If the node was wrong, its bond is slashed, the user is refunded and the peer earns half the slash; if the peer was wrong, the peer is slashed.
 
 ## Routing and scaling
 
-Queries are routed so the network never carries chat traffic. The chain sees money and proofs; prompts and answers go directly between user and host.
+Queries are routed so the network never carries chat traffic. The chain sees money and proofs; prompts and answers go directly between the user and the node serving them.
 
 ### Two layers
 
 | Layer | What travels on it | Where | Speed |
 |---|---|---|---|
-| Data | Prompts, streamed answers, signed receipts | Off-chain: HTTPS or WebSocket between user (or gateway) and host | As fast as the host's CPU |
+| Data | Prompts, streamed answers, signed receipts | Off-chain: HTTPS or WebSocket between user (or gateway) and node | As fast as the node's CPU |
 | Control | Session open, batch settlement, sampled receipts, disputes | On-chain, in the QGraft contract | A few seconds per transaction (tick finality) |
 
 ### Sessions
 
-1. **Open (one transaction).** The user locks a budget with `OpenSession`. Tick entropy picks one host among those serving the model, at or below the user's price, with a free session slot. The host's ask is fixed for the session.
-2. **Chat (no transactions).** Each query goes straight to the host. Each answer comes back with a receipt leaf: input hash, output commitment and token count. After each answer the user signs the new **receipt state**: receipt count, cumulative tokens, and a Merkle root over all receipts so far. The client does this automatically.
-3. **Settle (one transaction per batch).** The host submits the latest signed state with `SettleBatch`. The contract checks the user's signature, so the host can't invent receipts or inflate tokens, pays the new tokens at the session's ask, and samples up to four receipts from the batch.
-4. **Check by sampling.** The host reveals each sampled receipt with a Merkle proof (`RevealReceipt`). It then becomes a check: re-run by a peer hosting the same model, with computors only on disputes. A host that can't reveal a sampled receipt in time is slashed (`ExpireSample`).
-5. **Close.** The host can close at once. The user, or anyone after expiry, starts a short grace period so the host can settle its last receipts; `FinalizeSession` then refunds the unused budget.
+1. **Open (one transaction).** The user locks a budget with `OpenSession`. Tick entropy picks one node among those serving the model, at or below the user's price, with a free session slot. The node's ask is fixed for the session.
+2. **Chat (no transactions).** Each query goes straight to the node. Each answer comes back with a receipt leaf: input hash, output commitment and token count. After each answer the user signs the new **receipt state**: receipt count, cumulative tokens, and a Merkle root over all receipts so far. The client does this automatically.
+3. **Settle (one transaction per batch).** The node submits the latest signed state with `SettleBatch`. The contract checks the user's signature, so the node can't invent receipts or inflate tokens, pays the new tokens at the session's ask, and samples up to four receipts from the batch.
+4. **Check by sampling.** The node reveals each sampled receipt with a Merkle proof (`RevealReceipt`). It then becomes a check: re-run by a peer hosting the same model, with computors only on disputes. A node that can't reveal a sampled receipt in time is slashed (`ExpireSample`).
+5. **Close.** The node can close at once. The user, or anyone after expiry, starts a short grace period so the node can settle its last receipts; `FinalizeSession` then refunds the unused budget.
 
 On-chain load grows with sessions and batches, not with the number of queries: a handful of transactions per user per day instead of two per message.
 
 ### Supporting pieces
 
-- **Discovery through Bob nodes.** Apps read hosts, models, prices and capacity from the contract through Bob's JSON-RPC, and follow session events through its WebSocket subscriptions. Query traffic never touches Lite nodes or computors.
-- **Optional gateways.** A gateway offers an OpenAI-compatible API (the `/v1/chat/completions` format most AI apps and tools already use), so an existing app can switch to QGraft by changing its server address and API key. Behind that API the gateway opens sessions, forwards each prompt to the session's host, streams the answer back, and handles receipts and settlement. A gateway can't fake the host's work without it being detectable: every answer is tied to the host's commitment, which can be spot-checked on-chain. But users do trust a gateway, much as they would any API provider: it sees their prompts, and an app that doesn't compare answers with their commitments has to trust it to relay them faithfully. There are two kinds:
+- **Discovery through Bob nodes.** Apps read nodes, models, prices and capacity from the contract through Bob's JSON-RPC, and follow session events through its WebSocket subscriptions. Query traffic never touches Lite nodes or computors.
+- **Optional gateways.** A gateway offers an OpenAI-compatible API (the `/v1/chat/completions` format most AI apps and tools already use), so an existing app can switch to QGraft by changing its server address and API key. Behind that API the gateway opens sessions, forwards each prompt to the session's node, streams the answer back, and handles receipts and settlement. A gateway can't fake the node's work without it being detectable: every answer is tied to the node's commitment, which can be spot-checked on-chain. But users do trust a gateway, much as they would any API provider: it sees their prompts, and an app that doesn't compare answers with their commitments has to trust it to relay them faithfully. There are two kinds:
     - **Custodial:** the user prepays the gateway, which runs sessions and signs receipts for them. Works with existing apps unchanged, but the gateway controls the budget.
     - **Non-custodial:** the user's own wallet signs the receipts and the gateway only relays and translates formats. Less trust, but the app needs a QGraft-aware client library.
-- **Capacity limits.** Each host sets how many concurrent sessions it accepts (`SetCapacity`), and sessions are only assigned to hosts with room. No host is flooded, and its Lite-node duties stay safe.
+- **Capacity limits.** Each node sets how many concurrent sessions it accepts (`SetCapacity`), and sessions are only assigned to nodes with room. No node is flooded, and its Lite-node duties stay safe.
 - **Caching.** Answers are deterministic: the same prompt on the same model and lineage always gives the same answer. Gateways can cache popular public queries, such as documentation questions, and serve them instantly. Public tier only, since cached prompts are not private.
-- **Failover.** If a host goes quiet, the user closes the session, gets the unused budget back after the grace period, and opens a new one with a fresh host. Answers already received keep their signed receipts.
+- **Failover.** If a node goes quiet, the user closes the session, gets the unused budget back after the grace period, and opens a new one with a fresh node. Answers already received keep their signed receipts.
 
 Opening a session waits a few seconds for tick finality. After that, every query is a direct connection, and the network does almost no per-query work.
 
@@ -202,7 +202,7 @@ Every fee is escrowed, then split up to five ways; the burn makes self-dealing a
 
 Oracle fees are not part of the split. When a request needs an Oracle Machine snapshot, the requester pays the oracle's fee on top, and Qubic destroys it when the query is sent; oracle-machine operators (computors) earn through their revenue score instead.
 
-- **Pricing.** Each host sets its own ask per 1,000 output tokens for each model it hosts (see [Model marketplace](#model-marketplace)); a vote sets only a minimum ask and a minimum fee per request to price spam.
+- **Pricing.** Each node sets its own ask per 1,000 output tokens for each model it hosts (see [Model marketplace](#model-marketplace)); a vote sets only a minimum ask and a minimum fee per request to price spam.
 - **Bonds.** Inference nodes post a bond in QU to join the assignment set; slashes come out of it. Challengers post a smaller deposit, lost on a false accusation.
 - **Evolver royalties.** Paying per use rather than once per win rewards seeds that keep being useful, and stops royalties when a lineage is retired.
 - **Contract funding.** The contract still goes through a Qubic IPO to be deployed, but IPO proceeds are always burned, so the IPO raises nothing for development or model training. Build and training costs need their own source, such as a Computor Controlled Fund proposal. IPO shareholders are paid afterwards from the contract's ongoing fees, and any shareholder dividend is carved out of the burn share by vote.
@@ -212,11 +212,11 @@ Oracle fees are not part of the split. When a request needs an Oracle Machine sn
 QGraft is not tied to one model. Many approved models can be live at once, node operators choose which to host, and users choose which to buy. The home-grown model is one competitor among several, and the market can launch on certified outside models while it trains.
 
 - **Approved models.** Each model is registered by its shard hashes, licence and a certified integer reference engine, then activated by shareholder vote. Only licences that allow commercial hosting are accepted, such as MIT or Apache 2.0.
-- **Hosts set prices.** A node declares which models it hosts and its ask per 1,000 output tokens for each. A Lite-class CPU might host the home-grown model and a BitNet port; a GPU machine might add a much larger model.
-- **Users pick a model and a price ceiling.** The contract picks a host at random among those at or below the ceiling, so users and hosts can't collude, and charges the host's ask for the tokens actually produced.
+- **Nodes set prices.** A node declares which models it hosts and its ask per 1,000 output tokens for each. A Lite-class CPU might host the home-grown model and a BitNet port; a GPU machine might add a much larger model.
+- **Users pick a model and a price ceiling.** The contract picks a node at random among those at or below the ceiling, so users and nodes can't collude, and charges the node's ask for the tokens actually produced.
 - **Tokens are verified too.** The committed output covers the answer and its token count, so spot-checks confirm billing as well as the answer.
 - **Creators can earn.** Each model can carry a creator royalty of up to 10% of each fee, paid to whoever trained it: the home-grown model's curators and trainers, or an outside creator.
-- **Price discovery.** `GetModelMarket` shows each model's host count and its cheapest and dearest ask.
+- **Price discovery.** `GetModelMarket` shows how many nodes host each model and its cheapest and dearest ask.
 
 ### Which models qualify
 
@@ -229,8 +229,8 @@ Outside 1-bit and ternary models are natural candidates: BitNet b1.58 (MIT) and 
 
 ### Trade-offs
 
-- **Checkers need the model they check.** Peer checks are done by other hosts of the same model, with computors only resolving disputes, so no single checker has to store every model.
-- **Liquidity spreads out.** Many models means fewer hosts each; start with a handful and let demand decide which grow.
+- **Checkers need the model they check.** Peer checks are done by other nodes hosting the same model, with computors only resolving disputes, so no single checker has to store every model.
+- **Liquidity spreads out.** Many models means fewer nodes each; start with a handful and let demand decide which grow.
 - **Integer ports are real work.** Each outside model needs its own certified port before it can be verified.
 
 ## Model lifecycle
