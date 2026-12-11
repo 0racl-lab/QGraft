@@ -13,3 +13,12 @@ jobs:
         uses: qubic/contract-verify@main
         with:
           filepaths: 'contracts/QGraft.h'
+
+  mock_compile_job:
+    runs-on: ubuntu-latest
+    name: Compile-check against the mock QPI
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Compile
+        run: sh contracts/test/check.sh

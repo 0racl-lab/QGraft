@@ -29,6 +29,19 @@ using namespace QPI;
 //     rest of the escrow is refunded.
 //   - Each model can carry a creator royalty (up to 10% of each fee).
 //
+// SESSIONS (the scalable path for chat)
+//   - OpenSession: one transaction locks a budget and assigns one host at random (among hosts
+//     of the model, at or below the user's price, with a free session slot).
+//   - Queries and answers then go directly between user and host, off-chain. After each answer
+//     the user signs a receipt state: receipt count, cumulative tokens and a Merkle root over
+//     every receipt (input hash, output commitment, tokens). Nothing touches the chain.
+//   - SettleBatch: the host periodically submits the latest signed state; the contract checks
+//     the user's signature, pays the new tokens, and samples receipts from the batch.
+//   - RevealReceipt: the host reveals each sampled receipt with a Merkle proof; it then goes to
+//     a peer check like any other answer. A host that can't reveal is slashed.
+//   - Close/FinalizeSession: unused budget is refunded after a short grace period.
+//   On-chain load grows with sessions and batches, not with the number of queries.
+//
 // CHECKING
 //   - A random sample of answers is re-run. First by a PEER: another node hosting the same
 //     model, picked at random. Agreement settles it and pays the peer. A mismatch (or a silent
@@ -69,6 +82,16 @@ constexpr uint32 QGRAFT_ORACLE_TIMEOUT_MS = 60000;
 constexpr uint32 QGRAFT_ANSWER_DEADLINE_TICKS = 30;
 constexpr uint32 QGRAFT_PEER_WINDOW_TICKS = 60;
 constexpr uint32 QGRAFT_CHECK_WINDOW_TICKS = 600;
+constexpr uint32 QGRAFT_REVEAL_WINDOW_TICKS = 120;
+constexpr uint32 QGRAFT_SESSION_GRACE_TICKS = 120;
+constexpr uint32 QGRAFT_MAX_SESSION_TICKS = 200000;  // roughly days, depending on tick time
+
+constexpr uint64 QGRAFT_MAX_SESSIONS = 8192;         // ring
+constexpr uint64 QGRAFT_MAX_CHECKS = 4096;           // ring
+constexpr uint64 QGRAFT_MAX_SAMPLES = 4096;          // ring
+constexpr uint64 QGRAFT_MAX_SAMPLES_PER_BATCH = 4;
+constexpr uint32 QGRAFT_MERKLE_DEPTH = 24;           // up to 16.7M receipts per session
+constexpr uint32 QGRAFT_DEFAULT_MAX_SESSIONS_PER_NODE = 16;
 
 constexpr sint64 QGRAFT_MAX_CREATOR_BPS = 1000;          // creator royalty cap: 10%
 
@@ -85,6 +108,7 @@ constexpr sint64 QGRAFT_DEFAULT_SHAREHOLDER_BPS = 0;     // share of the burn pa
 constexpr sint64 QGRAFT_DEFAULT_BASE_CHECK_BPS = 500;
 constexpr sint64 QGRAFT_DEFAULT_NEW_NODE_CHECK_BPS = 5000;
 constexpr sint64 QGRAFT_DEFAULT_SLASH_MULTIPLE = 50;
+constexpr sint64 QGRAFT_DEFAULT_PEER_CHECK_FEE = 1000;   // paid to a peer checking a session receipt
 
 // proposal variables
 constexpr uint64 QGRAFT_VAR_ACTIVATE_MODEL = 1;    // value = modelId
@@ -100,6 +124,7 @@ constexpr uint64 QGRAFT_VAR_ROYALTY_BPS = 10;
 constexpr uint64 QGRAFT_VAR_SHAREHOLDER_BPS = 11;
 constexpr uint64 QGRAFT_VAR_BASE_CHECK_BPS = 12;
 constexpr uint64 QGRAFT_VAR_SLASH_MULTIPLE = 13;
+constexpr uint64 QGRAFT_VAR_PEER_CHECK_FEE = 14;
 
 // licences accepted for commercial hosting
 constexpr uint8 QGRAFT_LICENCE_MIT = 1;
@@ -119,12 +144,21 @@ constexpr uint32 QGRAFT_NODE_SUSPENDED = 3;
 constexpr uint32 QGRAFT_REQ_AWAITING_DATA = 1;
 constexpr uint32 QGRAFT_REQ_ASSIGNED = 2;
 constexpr uint32 QGRAFT_REQ_SETTLED = 3;
-constexpr uint32 QGRAFT_REQ_PEER_CHECK = 4;
-constexpr uint32 QGRAFT_REQ_CHECKING = 5;        // computor check, no peer available
-constexpr uint32 QGRAFT_REQ_DISPUTED = 6;        // peer disagreed; computors decide
-constexpr uint32 QGRAFT_REQ_VERIFIED = 7;
-constexpr uint32 QGRAFT_REQ_SLASHED = 8;
-constexpr uint32 QGRAFT_REQ_REFUNDED = 9;
+constexpr uint32 QGRAFT_REQ_REFUNDED = 4;
+
+constexpr uint32 QGRAFT_SESSION_OPEN = 1;
+constexpr uint32 QGRAFT_SESSION_CLOSING = 2;
+constexpr uint32 QGRAFT_SESSION_CLOSED = 3;
+
+constexpr uint32 QGRAFT_SAMPLE_AWAITING = 1;      // host must reveal the receipt
+constexpr uint32 QGRAFT_SAMPLE_REVEALED = 2;
+constexpr uint32 QGRAFT_SAMPLE_EXPIRED = 3;       // not revealed in time: host slashed
+
+constexpr uint32 QGRAFT_CHECK_PEER = 1;           // waiting for the peer
+constexpr uint32 QGRAFT_CHECK_COMPUTORS = 2;      // no peer, or peer silent: computors decide
+constexpr uint32 QGRAFT_CHECK_DISPUTED = 3;       // peer disagreed: computors decide
+constexpr uint32 QGRAFT_CHECK_VERIFIED = 4;
+constexpr uint32 QGRAFT_CHECK_SLASHED = 5;
 
 constexpr uint32 QGRAFT_SUB_OPEN = 1;
 constexpr uint32 QGRAFT_SUB_VERIFIED = 2;
@@ -151,6 +185,8 @@ constexpr uint32 QGRAFT_ERR_NOT_COMPUTOR = 10;
 constexpr uint32 QGRAFT_ERR_ALREADY_VOTED = 11;
 constexpr uint32 QGRAFT_ERR_TOO_LATE = 12;
 constexpr uint32 QGRAFT_ERR_BAD_REVEAL = 13;
+constexpr uint32 QGRAFT_ERR_BAD_SIGNATURE = 14;
+constexpr uint32 QGRAFT_ERR_BAD_PROOF = 15;
 
 struct QGRAFT2
 {
@@ -215,6 +251,8 @@ public:
         uint64 peerChecks;
         uint32 status;
         uint32 exitTick;
+        uint32 maxSessions;                         // concurrent sessions this node accepts
+        uint32 openSessions;
     };
 
     struct Request
@@ -224,13 +262,11 @@ public:
         id promptHash;
         id inputHash;                               // K12 of everything the answer depends on
         id outputCommit;                            // K12(outputHash, outputTokens), committed by the node
-        id peerCommit;                              // what the peer reported, if it disagreed
         id oracleReplyHash;
         sint64 escrow;                              // still held for this request
         sint64 maxPrice;                            // per 1,000 output tokens
         sint64 ask;                                 // assigned node's ask
         sint64 charged;                             // what the requester paid in the end
-        sint64 checkReward;                         // verifier share held for the peer checker
         sint64 oracleQueryId;
         uint64 modelId;
         uint64 lineageId;
@@ -238,11 +274,62 @@ public:
         uint64 maxTokens;
         uint64 outputTokens;
         uint64 nodeIndex;
-        uint64 checkerIndex;
+        uint64 checkId;                             // QGRAFT_NONE unless sampled
         uint32 status;
         uint32 deadlineTick;
-        uint32 checkUntilTick;
-        uint32 reserved;
+    };
+
+    // A chat session: one host, one budget, many off-chain queries settled in batches.
+    struct Session
+    {
+        uint64 sessionId;                           // 0 = empty slot
+        id user;
+        id receiptRoot;                             // root of the latest settled receipt state
+        sint64 budget;
+        sint64 paid;
+        sint64 ask;                                 // host's ask, fixed when the session opened
+        uint64 modelId;
+        uint64 lineageId;
+        uint64 lineageSeedCount;
+        uint64 nodeIndex;
+        uint64 receiptsSettled;
+        uint64 tokensSettled;
+        uint32 status;
+        uint32 openTick;
+        uint32 expiresTick;
+        uint32 finalizeTick;
+    };
+
+    // A receipt picked for checking from a settled batch; the host must reveal it.
+    struct Sample
+    {
+        uint64 sampleId;
+        uint64 sessionId;
+        uint64 receiptIndex;
+        id receiptRoot;
+        uint64 checkId;
+        uint32 status;
+        uint32 revealBy;
+    };
+
+    // One answer under check, from a single request or a session receipt.
+    struct Check
+    {
+        uint64 checkId;
+        id inputHash;
+        id outputCommit;                            // what the server committed
+        id peerCommit;                              // what the peer reported, if it disagreed
+        id payer;                                   // refunded if the server was wrong
+        sint64 charged;
+        sint64 checkReward;                         // held for the peer
+        uint64 modelId;
+        uint64 serverIndex;
+        uint64 checkerIndex;
+        uint64 requestId;
+        uint64 sessionId;
+        uint64 receiptIndex;
+        uint32 status;
+        uint32 deadlineTick;
     };
 
     struct Submission
@@ -278,6 +365,9 @@ public:
 
     struct VoteSubject { uint64 kind; uint64 subjectId; };
     struct OutputCommitData { id outputHash; uint64 outputTokens; };
+    struct ReceiptState { uint64 sessionId; uint64 receiptCount; uint64 cumulativeTokens; id receiptRoot; };  // what the user signs
+    struct ReceiptLeaf { uint64 sessionId; uint64 receiptIndex; id inputHash; id outputCommit; uint64 outputTokens; };
+    struct MerklePair { id left; id right; };
     struct SampleEntropy { id digest; id salt; uint64 a; uint64 b; };
 
     struct InferenceInput
@@ -300,6 +390,9 @@ public:
         Array<Node, QGRAFT_MAX_NODES> nodes;
         Array<Request, QGRAFT_MAX_REQUESTS> requests;
         Array<Submission, QGRAFT_MAX_SUBMISSIONS> submissions;
+        Array<Session, QGRAFT_MAX_SESSIONS> sessions;
+        Array<Sample, QGRAFT_MAX_SAMPLES> samples;
+        Array<Check, QGRAFT_MAX_CHECKS> checks;
         Array<Vote, QGRAFT_MAX_VOTES> votes;
         Array<uint32, 1024> attestCount;            // per computor index, this epoch
         HashMap<id, uint64, QGRAFT_MAX_VOTES> voteSlot;
@@ -312,6 +405,9 @@ public:
         uint64 nodeCount;
         uint64 activeNodes;
         uint64 nextRequestId;
+        uint64 nextSessionId;
+        uint64 nextSampleId;
+        uint64 nextCheckId;
         uint64 submissionCount;
         uint64 nextVote;
         uint64 totalAttests;
@@ -328,6 +424,7 @@ public:
         sint64 baseCheckBps;
         sint64 newNodeCheckBps;
         sint64 slashMultiple;
+        sint64 peerCheckFee;
         sint64 proposalFee;
 
         sint64 verifierPool;
@@ -445,7 +542,7 @@ public:
 
     // Pick, from tick entropy, one active node hosting the model at or below maxPrice,
     // optionally excluding one node (the server, when picking a peer checker).
-    struct PickNode_input { uint64 modelId; sint64 maxPrice; uint64 exclude; uint64 salt; };
+    struct PickNode_input { uint64 modelId; sint64 maxPrice; uint64 exclude; uint64 salt; bit needCapacity; };
     struct PickNode_output { bit ok; uint64 nodeIndex; };
     struct PickNode_locals
     {
@@ -463,7 +560,8 @@ public:
         {
             locals.n = state.get().nodes.get(locals.i);
             if (locals.i != input.exclude && locals.n.status == QGRAFT_NODE_ACTIVE
-                && locals.n.ask.get(input.modelId) > 0 && locals.n.ask.get(input.modelId) <= input.maxPrice)
+                && locals.n.ask.get(input.modelId) > 0 && locals.n.ask.get(input.modelId) <= input.maxPrice
+                && (!input.needCapacity || locals.n.openSessions < locals.n.maxSessions))
             {
                 locals.eligible++;
             }
@@ -482,7 +580,8 @@ public:
         {
             locals.n = state.get().nodes.get(locals.i);
             if (locals.i != input.exclude && locals.n.status == QGRAFT_NODE_ACTIVE
-                && locals.n.ask.get(input.modelId) > 0 && locals.n.ask.get(input.modelId) <= input.maxPrice)
+                && locals.n.ask.get(input.modelId) > 0 && locals.n.ask.get(input.modelId) <= input.maxPrice
+                && (!input.needCapacity || locals.n.openSessions < locals.n.maxSessions))
             {
                 if (locals.seen == locals.target)
                 {
@@ -539,6 +638,7 @@ public:
         locals.pickIn.maxPrice = locals.req.maxPrice;
         locals.pickIn.exclude = QGRAFT_NONE;
         locals.pickIn.salt = locals.req.requestId;
+        locals.pickIn.needCapacity = false;
         CALL(PickNode, locals.pickIn, locals.pickOut);
         if (!locals.pickOut.ok)
         {
@@ -667,6 +767,40 @@ public:
     {
         output.request = state.get().requests.get(mod<uint64>(input.requestId, QGRAFT_MAX_REQUESTS));
         if (output.request.requestId != input.requestId)
+        {
+            output.returnCode = QGRAFT_ERR_NOT_FOUND;
+        }
+    }
+
+    struct GetSession_input { uint64 sessionId; };
+    struct GetSession_output { uint32 returnCode; Session session; };
+    PUBLIC_FUNCTION(GetSession)
+    {
+        output.session = state.get().sessions.get(mod<uint64>(input.sessionId, QGRAFT_MAX_SESSIONS));
+        if (output.session.sessionId != input.sessionId)
+        {
+            output.returnCode = QGRAFT_ERR_NOT_FOUND;
+        }
+    }
+
+    // Hosts poll this for samples they must reveal; peers and computors for checks to run.
+    struct GetSample_input { uint64 sampleId; };
+    struct GetSample_output { uint32 returnCode; Sample sample; };
+    PUBLIC_FUNCTION(GetSample)
+    {
+        output.sample = state.get().samples.get(mod<uint64>(input.sampleId, QGRAFT_MAX_SAMPLES));
+        if (output.sample.sampleId != input.sampleId)
+        {
+            output.returnCode = QGRAFT_ERR_NOT_FOUND;
+        }
+    }
+
+    struct GetCheck_input { uint64 checkId; };
+    struct GetCheck_output { uint32 returnCode; Check check; };
+    PUBLIC_FUNCTION(GetCheck)
+    {
+        output.check = state.get().checks.get(mod<uint64>(input.checkId, QGRAFT_MAX_CHECKS));
+        if (output.check.checkId != input.checkId)
         {
             output.returnCode = QGRAFT_ERR_NOT_FOUND;
         }
@@ -840,6 +974,7 @@ public:
         locals.n.bond = qpi.invocationReward();
         locals.n.checkBps = state.get().newNodeCheckBps;
         locals.n.status = QGRAFT_NODE_ACTIVE;
+        locals.n.maxSessions = QGRAFT_DEFAULT_MAX_SESSIONS_PER_NODE;
         output.nodeIndex = state.get().nodeCount;
         state.mut().nodes.set(output.nodeIndex, locals.n);
         state.mut().nodeByOwner.set(qpi.invocator(), output.nodeIndex + 1);
@@ -890,6 +1025,27 @@ public:
         state.mut().models.set(input.modelId, locals.m);
     }
 
+    // How many sessions this node serves at once, so it is never flooded and its Lite-node
+    // duties stay safe. 0 = take no new sessions (existing ones continue).
+    struct SetCapacity_input { uint32 maxSessions; };
+    struct SetCapacity_output { uint32 returnCode; };
+    struct SetCapacity_locals { Node n; uint64 idx; };
+    PUBLIC_PROCEDURE_WITH_LOCALS(SetCapacity)
+    {
+        if (qpi.invocationReward() > 0)
+        {
+            qpi.transfer(qpi.invocator(), qpi.invocationReward());
+        }
+        if (!state.get().nodeByOwner.get(qpi.invocator(), locals.idx))
+        {
+            output.returnCode = QGRAFT_ERR_NOT_FOUND;
+            return;
+        }
+        locals.n = state.get().nodes.get(locals.idx - 1);
+        locals.n.maxSessions = input.maxSessions;
+        state.mut().nodes.set(locals.idx - 1, locals.n);
+    }
+
     // Start leaving. The bond is released only after every answer could still be checked.
     struct ExitNode_input {};
     struct ExitNode_output { uint32 returnCode; sint64 released; };
@@ -912,7 +1068,8 @@ public:
             locals.n.exitTick = qpi.tick() + QGRAFT_ANSWER_DEADLINE_TICKS + QGRAFT_CHECK_WINDOW_TICKS;
             state.mut().activeNodes--;
         }
-        else if (locals.n.status == QGRAFT_NODE_EXITING && qpi.tick() >= locals.n.exitTick && locals.n.bond > 0)
+        else if (locals.n.status == QGRAFT_NODE_EXITING && qpi.tick() >= locals.n.exitTick && locals.n.bond > 0
+                 && locals.n.openSessions == 0)
         {
             output.released = locals.n.bond;
             qpi.transfer(locals.n.owner, locals.n.bond);
@@ -926,11 +1083,79 @@ public:
         state.mut().nodes.set(locals.idx - 1, locals.n);
     }
 
-    // ------------------------------------------------------------------------ inference
+    // ------------------------------------------------------------------------ checks (shared)
 
-    // Ask for an answer from a chosen model (and optionally one of its lineages).
+    // Open a check on one answer: picks a peer (another host of the same model) if there is
+    // one, otherwise goes straight to computors. Used by single requests and session receipts.
+    struct OpenCheck_input
+    {
+        id inputHash;
+        id outputCommit;
+        id payer;                                   // refunded if the server turns out wrong
+        sint64 charged;                             // what the payer paid for this answer
+        sint64 heldReward;                          // verifier share held for the peer (0 = take peerCheckFee from pool)
+        uint64 modelId;
+        uint64 serverIndex;
+        uint64 requestId;                           // 0 for session receipts
+        uint64 sessionId;                           // 0 for single requests
+        uint64 receiptIndex;
+    };
+    struct OpenCheck_output { uint64 checkId; };
+    struct OpenCheck_locals { Check c; uint64 slot; PickNode_input pickIn; PickNode_output pickOut; };
+    PRIVATE_PROCEDURE_WITH_LOCALS(OpenCheck)
+    {
+        locals.slot = mod<uint64>(state.get().nextCheckId, QGRAFT_MAX_CHECKS);
+        setMemory(locals.c, 0);
+        locals.c.checkId = state.get().nextCheckId;
+        state.mut().nextCheckId++;
+        locals.c.inputHash = input.inputHash;
+        locals.c.outputCommit = input.outputCommit;
+        locals.c.payer = input.payer;
+        locals.c.charged = input.charged;
+        locals.c.modelId = input.modelId;
+        locals.c.serverIndex = input.serverIndex;
+        locals.c.requestId = input.requestId;
+        locals.c.sessionId = input.sessionId;
+        locals.c.receiptIndex = input.receiptIndex;
+        locals.c.checkerIndex = QGRAFT_NONE;
+
+        locals.pickIn.modelId = input.modelId;
+        locals.pickIn.maxPrice = 0x7FFFFFFFFFFFFFFFLL;    // any price: checking, not buying
+        locals.pickIn.exclude = input.serverIndex;
+        locals.pickIn.salt = locals.c.checkId ^ 0x5EEDULL;
+        locals.pickIn.needCapacity = false;
+        CALL(PickNode, locals.pickIn, locals.pickOut);
+        if (locals.pickOut.ok)
+        {
+            locals.c.status = QGRAFT_CHECK_PEER;
+            locals.c.checkerIndex = locals.pickOut.nodeIndex;
+            locals.c.deadlineTick = qpi.tick() + QGRAFT_PEER_WINDOW_TICKS;
+            if (input.heldReward > 0)
+            {
+                locals.c.checkReward = input.heldReward;
+            }
+            else
+            {
+                locals.c.checkReward = (state.get().verifierPool >= state.get().peerCheckFee) ? state.get().peerCheckFee : state.get().verifierPool;
+                state.mut().verifierPool -= locals.c.checkReward;
+            }
+        }
+        else
+        {
+            locals.c.status = QGRAFT_CHECK_COMPUTORS;
+            locals.c.deadlineTick = qpi.tick() + QGRAFT_CHECK_WINDOW_TICKS;
+            state.mut().verifierPool += input.heldReward;
+        }
+        state.mut().checks.set(locals.slot, locals.c);
+        output.checkId = locals.c.checkId;
+    }
+
+    // ------------------------------------------------------------------------ single requests
+
+    // One-off request (also the path for requests that need an HttpRead snapshot).
     // invocationReward = escrow: max(minFee, maxPrice * maxTokens / 1000), plus the HttpRead
     // fee if useOracle is set (destroyed by QUERY_ORACLE). Unused escrow is refunded.
+    // For ongoing chat, use sessions instead: one transaction to open, one per batch.
     struct RequestInference_input
     {
         id promptHash;
@@ -945,7 +1170,6 @@ public:
     struct RequestInference_locals
     {
         Request req;
-        Lineage lin;
         uint64 slot;
         sint64 escrow;
         sint64 oracleFee;
@@ -983,9 +1207,7 @@ public:
             locals.slot = mod<uint64>(state.get().nextRequestId, QGRAFT_MAX_REQUESTS);
             locals.req = state.get().requests.get(locals.slot);
             if (output.returnCode == QGRAFT_OK && locals.req.requestId != 0
-                && (locals.req.status == QGRAFT_REQ_AWAITING_DATA || locals.req.status == QGRAFT_REQ_ASSIGNED
-                    || locals.req.status == QGRAFT_REQ_PEER_CHECK || locals.req.status == QGRAFT_REQ_CHECKING
-                    || locals.req.status == QGRAFT_REQ_DISPUTED))
+                && (locals.req.status == QGRAFT_REQ_AWAITING_DATA || locals.req.status == QGRAFT_REQ_ASSIGNED))
             {
                 output.returnCode = QGRAFT_ERR_FULL;
             }
@@ -1013,7 +1235,7 @@ public:
         }
         locals.req.maxTokens = input.maxTokens;
         locals.req.oracleQueryId = -1;
-        locals.req.checkerIndex = QGRAFT_NONE;
+        locals.req.checkId = QGRAFT_NONE;
         output.requestId = locals.req.requestId;
         state.mut().nextRequestId++;
         state.mut().heldEscrow += locals.escrow;
@@ -1081,9 +1303,48 @@ public:
         }
     }
 
-    // The assigned node commits its answer hash and token count. The requester pays the
-    // node's ask for the tokens produced; the fee is split and the rest of the escrow refunded.
-    // A random sample is opened for a peer re-run.
+    // Split one charge: node, verifiers, lineage royalty, model creator, burn (part to
+    // shareholders). Returns the verifier share so the caller can hold it for a peer check.
+    struct SplitFee_input { sint64 charge; uint64 modelId; uint64 lineageId; uint64 nodeIndex; bit holdVerifierShare; };
+    struct SplitFee_output { sint64 verifierShare; };
+    struct SplitFee_locals { Model m; Lineage lin; sint64 toNode; sint64 toRoyalty; sint64 toCreator; sint64 toBurn; sint64 toShareholders; };
+    PRIVATE_PROCEDURE_WITH_LOCALS(SplitFee)
+    {
+        locals.m = state.get().models.get(input.modelId);
+        locals.toNode = div<sint64>(input.charge * state.get().nodeBps, 10000LL);
+        output.verifierShare = div<sint64>(input.charge * state.get().verifierBps, 10000LL);
+        locals.toRoyalty = (input.lineageId != QGRAFT_NO_LINEAGE) ? div<sint64>(input.charge * state.get().royaltyBps, 10000LL) : 0;
+        locals.toCreator = div<sint64>(input.charge * locals.m.creatorBps, 10000LL);
+        locals.toBurn = input.charge - locals.toNode - output.verifierShare - locals.toRoyalty - locals.toCreator;
+        locals.toShareholders = div<sint64>(locals.toBurn * state.get().shareholderBps, 10000LL);
+        locals.toBurn -= locals.toShareholders;
+
+        qpi.transfer(state.get().nodes.get(input.nodeIndex).owner, locals.toNode);
+        if (locals.toCreator > 0)
+        {
+            qpi.transfer(locals.m.creator, locals.toCreator);
+        }
+        if (locals.toRoyalty > 0)
+        {
+            locals.lin = state.get().lineages.get(input.lineageId);
+            locals.lin.royaltyPool += locals.toRoyalty;
+            locals.lin.requestsServed++;
+            state.mut().lineages.set(input.lineageId, locals.lin);
+        }
+        if (!input.holdVerifierShare)
+        {
+            state.mut().verifierPool += output.verifierShare;
+        }
+        state.mut().dividendPool += locals.toShareholders;
+        if (locals.toBurn > 0)
+        {
+            qpi.burn(locals.toBurn);
+            state.mut().totalBurned += locals.toBurn;
+        }
+    }
+
+    // The assigned node commits its answer hash and token count; the requester pays the
+    // node's ask for the tokens produced and gets the rest of the escrow back.
     struct SubmitAnswer_input { uint64 requestId; id outputHash; uint64 outputTokens; };
     struct SubmitAnswer_output { uint32 returnCode; sint64 charged; bit sampled; };
     struct SubmitAnswer_locals
@@ -1091,20 +1352,14 @@ public:
         uint64 slot;
         Request req;
         Node n;
-        Model m;
-        Lineage lin;
         OutputCommitData oc;
         sint64 charge;
-        sint64 toNode;
-        sint64 toVerifiers;
-        sint64 toRoyalty;
-        sint64 toCreator;
-        sint64 toBurn;
-        sint64 toShareholders;
+        SplitFee_input feeIn;
+        SplitFee_output feeOut;
         SampleEntropy e;
         id h;
-        PickNode_input pickIn;
-        PickNode_output pickOut;
+        OpenCheck_input chkIn;
+        OpenCheck_output chkOut;
     };
     PUBLIC_PROCEDURE_WITH_LOCALS(SubmitAnswer)
     {
@@ -1136,13 +1391,11 @@ public:
             return;
         }
 
-        // the commitment covers the answer AND the token count billed
-        locals.oc.outputHash = input.outputHash;
+        locals.oc.outputHash = input.outputHash;          // the commitment covers answer AND tokens billed
         locals.oc.outputTokens = input.outputTokens;
         locals.req.outputCommit = qpi.K12(locals.oc);
         locals.req.outputTokens = input.outputTokens;
 
-        // bill the tokens actually produced at the node's ask; refund the rest of the escrow
         locals.charge = div<sint64>(locals.req.ask * (sint64)input.outputTokens + 999LL, 1000LL);
         if (locals.charge < state.get().minFee)
         {
@@ -1161,129 +1414,41 @@ public:
         locals.req.charged = locals.charge;
         output.charged = locals.charge;
 
-        // fee split: node, verifiers, lineage royalty, model creator, burn (part to shareholders)
-        locals.m = state.get().models.get(locals.req.modelId);
-        locals.toNode = div<sint64>(locals.charge * state.get().nodeBps, 10000LL);
-        locals.toVerifiers = div<sint64>(locals.charge * state.get().verifierBps, 10000LL);
-        locals.toRoyalty = (locals.req.lineageId != QGRAFT_NO_LINEAGE) ? div<sint64>(locals.charge * state.get().royaltyBps, 10000LL) : 0;
-        locals.toCreator = div<sint64>(locals.charge * locals.m.creatorBps, 10000LL);
-        locals.toBurn = locals.charge - locals.toNode - locals.toVerifiers - locals.toRoyalty - locals.toCreator;
-        locals.toShareholders = div<sint64>(locals.toBurn * state.get().shareholderBps, 10000LL);
-        locals.toBurn -= locals.toShareholders;
-
-        qpi.transfer(locals.n.owner, locals.toNode);
-        if (locals.toCreator > 0)
-        {
-            qpi.transfer(locals.m.creator, locals.toCreator);
-        }
-        if (locals.toRoyalty > 0)
-        {
-            locals.lin = state.get().lineages.get(locals.req.lineageId);
-            locals.lin.royaltyPool += locals.toRoyalty;
-            locals.lin.requestsServed++;
-            state.mut().lineages.set(locals.req.lineageId, locals.lin);
-        }
-        state.mut().dividendPool += locals.toShareholders;
-        if (locals.toBurn > 0)
-        {
-            qpi.burn(locals.toBurn);
-            state.mut().totalBurned += locals.toBurn;
-        }
-        locals.n.served++;
-        state.mut().nodes.set(locals.req.nodeIndex, locals.n);
-
-        // sampling. TODO(review): draw the sample one tick after settlement, so a node can't
-        // choose its submission tick to dodge checks.
+        // sample first, so the verifier share can be held for a peer
+        // TODO(review): draw the sample one tick after settlement, so a node can't time its submission.
         locals.e.digest = qpi.getPrevSpectrumDigest();
         locals.e.salt = locals.req.outputCommit;
         locals.e.a = input.requestId;
         locals.h = qpi.K12(locals.e);
-        if ((sint64)mod<uint64>(locals.h.u64._0, 10000ULL) < locals.n.checkBps)
+        output.sampled = (sint64)mod<uint64>(locals.h.u64._0, 10000ULL) < locals.n.checkBps;
+
+        locals.feeIn.charge = locals.charge;
+        locals.feeIn.modelId = locals.req.modelId;
+        locals.feeIn.lineageId = locals.req.lineageId;
+        locals.feeIn.nodeIndex = locals.req.nodeIndex;
+        locals.feeIn.holdVerifierShare = output.sampled;
+        CALL(SplitFee, locals.feeIn, locals.feeOut);
+
+        locals.n.served++;
+        state.mut().nodes.set(locals.req.nodeIndex, locals.n);
+        locals.req.status = QGRAFT_REQ_SETTLED;
+        if (output.sampled)
         {
-            output.sampled = true;
-            locals.pickIn.modelId = locals.req.modelId;
-            locals.pickIn.maxPrice = 0x7FFFFFFFFFFFFFFFLL;     // any price: checking, not buying
-            locals.pickIn.exclude = locals.req.nodeIndex;
-            locals.pickIn.salt = input.requestId ^ 0x5EEDULL;
-            CALL(PickNode, locals.pickIn, locals.pickOut);
-            if (locals.pickOut.ok)
-            {
-                // peer check first: the verifier share is held for the peer
-                locals.req.status = QGRAFT_REQ_PEER_CHECK;
-                locals.req.checkerIndex = locals.pickOut.nodeIndex;
-                locals.req.checkReward = locals.toVerifiers;
-                locals.req.checkUntilTick = qpi.tick() + QGRAFT_PEER_WINDOW_TICKS;
-            }
-            else
-            {
-                // no other host of this model: computors check directly
-                locals.req.status = QGRAFT_REQ_CHECKING;
-                locals.req.checkUntilTick = qpi.tick() + QGRAFT_CHECK_WINDOW_TICKS;
-                state.mut().verifierPool += locals.toVerifiers;
-            }
-        }
-        else
-        {
-            locals.req.status = QGRAFT_REQ_SETTLED;
-            state.mut().verifierPool += locals.toVerifiers;
+            locals.chkIn.inputHash = locals.req.inputHash;
+            locals.chkIn.outputCommit = locals.req.outputCommit;
+            locals.chkIn.payer = locals.req.requester;
+            locals.chkIn.charged = locals.charge;
+            locals.chkIn.heldReward = locals.feeOut.verifierShare;
+            locals.chkIn.modelId = locals.req.modelId;
+            locals.chkIn.serverIndex = locals.req.nodeIndex;
+            locals.chkIn.requestId = input.requestId;
+            CALL(OpenCheck, locals.chkIn, locals.chkOut);
+            locals.req.checkId = locals.chkOut.checkId;
         }
         state.mut().requests.set(locals.slot, locals.req);
     }
 
-    // The randomly picked peer reports the output commitment it got by re-running the request.
-    struct PeerCheck_input { uint64 requestId; id outputCommit; };
-    struct PeerCheck_output { uint32 returnCode; bit agreed; };
-    struct PeerCheck_locals { uint64 slot; Request req; Node server; Node peer; };
-    PUBLIC_PROCEDURE_WITH_LOCALS(PeerCheck)
-    {
-        if (qpi.invocationReward() > 0)
-        {
-            qpi.transfer(qpi.invocator(), qpi.invocationReward());
-        }
-        locals.slot = mod<uint64>(input.requestId, QGRAFT_MAX_REQUESTS);
-        locals.req = state.get().requests.get(locals.slot);
-        if (locals.req.requestId != input.requestId || locals.req.status != QGRAFT_REQ_PEER_CHECK
-            || qpi.tick() > locals.req.checkUntilTick)
-        {
-            output.returnCode = QGRAFT_ERR_WRONG_STATE;
-            return;
-        }
-        locals.peer = state.get().nodes.get(locals.req.checkerIndex);
-        if (locals.peer.owner != qpi.invocator())
-        {
-            output.returnCode = QGRAFT_ERR_NOT_ALLOWED;
-            return;
-        }
-        locals.peer.peerChecks++;
-        if (input.outputCommit == locals.req.outputCommit)
-        {
-            // agreement: verified, the peer is paid, the server's check rate decays
-            output.agreed = true;
-            locals.req.status = QGRAFT_REQ_VERIFIED;
-            qpi.transfer(locals.peer.owner, locals.req.checkReward);
-            locals.peer.peerEarnings += locals.req.checkReward;
-            locals.req.checkReward = 0;
-            locals.server = state.get().nodes.get(locals.req.nodeIndex);
-            locals.server.passed++;
-            locals.server.checkBps = div<sint64>(locals.server.checkBps * 3LL, 4LL);
-            if (locals.server.checkBps < state.get().baseCheckBps)
-            {
-                locals.server.checkBps = state.get().baseCheckBps;
-            }
-            state.mut().nodes.set(locals.req.nodeIndex, locals.server);
-        }
-        else
-        {
-            // disagreement: computors decide; whoever is wrong is slashed
-            locals.req.status = QGRAFT_REQ_DISPUTED;
-            locals.req.peerCommit = input.outputCommit;
-            locals.req.checkUntilTick = qpi.tick() + QGRAFT_CHECK_WINDOW_TICKS;
-        }
-        state.mut().nodes.set(locals.req.checkerIndex, locals.peer);
-        state.mut().requests.set(locals.slot, locals.req);
-    }
-
-    // Anyone may expire a request the node didn't answer in time: full refund, small penalty.
+    // Anyone may expire a single request the node didn't answer in time: full refund, small penalty.
     struct ExpireRequest_input { uint64 requestId; };
     struct ExpireRequest_output { uint32 returnCode; };
     struct ExpireRequest_locals { uint64 slot; Request req; Slash_input sIn; Slash_output sOut; };
@@ -1304,7 +1469,7 @@ public:
         state.mut().heldEscrow -= locals.req.escrow;
         qpi.transfer(locals.req.requester, locals.req.escrow);
         locals.sIn.nodeIndex = locals.req.nodeIndex;
-        locals.sIn.amount = state.get().minFee;                  // liveness penalty
+        locals.sIn.amount = state.get().minFee;
         CALL(Slash, locals.sIn, locals.sOut);
         if (locals.sOut.slashed > 0)
         {
@@ -1315,9 +1480,469 @@ public:
         state.mut().requests.set(locals.slot, locals.req);
     }
 
-    // Computors attest the output commitment they got by re-running a request. Accepted for
-    // requests with no peer (CHECKING), disputed ones, and peer checks whose peer went silent.
-    struct AttestCheck_input { uint64 requestId; uint32 computorIndex; id outputCommit; };
+    // ------------------------------------------------------------------------ sessions
+
+    // Open a chat session: one transaction, one random host assignment, a locked budget.
+    // After this, queries and answers go directly between user and host off-chain. After each
+    // answer the user signs a RECEIPT STATE: receipt count, cumulative tokens and a Merkle root
+    // over all receipts so far. The host settles the latest signed state in batches.
+    // invocationReward = budget (>= minFee, which is the session opening fee).
+    struct OpenSession_input { uint64 modelId; uint64 lineageId; sint64 maxPricePerKiloToken; uint32 durationTicks; };
+    struct OpenSession_output { uint32 returnCode; uint64 sessionId; uint64 nodeIndex; sint64 ask; };
+    struct OpenSession_locals
+    {
+        Session s;
+        Node n;
+        uint64 slot;
+        PickNode_input pickIn;
+        PickNode_output pickOut;
+        SplitFee_input feeIn;
+        SplitFee_output feeOut;
+    };
+    PUBLIC_PROCEDURE_WITH_LOCALS(OpenSession)
+    {
+        if (input.modelId >= state.get().modelCount || state.get().models.get(input.modelId).status != QGRAFT_MODEL_ACTIVE)
+        {
+            output.returnCode = QGRAFT_ERR_NO_MODEL;
+        }
+        else if (input.maxPricePerKiloToken < state.get().minAsk || input.durationTicks == 0
+                 || input.durationTicks > QGRAFT_MAX_SESSION_TICKS || qpi.invocationReward() <= state.get().minFee)
+        {
+            output.returnCode = (qpi.invocationReward() <= state.get().minFee) ? QGRAFT_ERR_PAYMENT : QGRAFT_ERR_BAD_INPUT;
+        }
+        else if (input.lineageId != QGRAFT_NO_LINEAGE
+                 && (input.lineageId >= QGRAFT_MAX_LINEAGES || !state.get().lineages.get(input.lineageId).open
+                     || state.get().lineages.get(input.lineageId).modelId != input.modelId))
+        {
+            output.returnCode = QGRAFT_ERR_BAD_INPUT;
+        }
+        else
+        {
+            locals.slot = mod<uint64>(state.get().nextSessionId, QGRAFT_MAX_SESSIONS);
+            if (state.get().sessions.get(locals.slot).sessionId != 0
+                && state.get().sessions.get(locals.slot).status != QGRAFT_SESSION_CLOSED)
+            {
+                output.returnCode = QGRAFT_ERR_FULL;
+            }
+        }
+        if (output.returnCode == QGRAFT_OK)
+        {
+            // only hosts with a free session slot, at or below the user's price
+            locals.pickIn.modelId = input.modelId;
+            locals.pickIn.maxPrice = input.maxPricePerKiloToken;
+            locals.pickIn.exclude = QGRAFT_NONE;
+            locals.pickIn.salt = state.get().nextSessionId ^ 0x5E55ULL;
+            locals.pickIn.needCapacity = true;
+            CALL(PickNode, locals.pickIn, locals.pickOut);
+            if (!locals.pickOut.ok)
+            {
+                output.returnCode = QGRAFT_ERR_NO_HOSTS;
+            }
+        }
+        if (output.returnCode != QGRAFT_OK)
+        {
+            if (qpi.invocationReward() > 0)
+            {
+                qpi.transfer(qpi.invocator(), qpi.invocationReward());
+            }
+            return;
+        }
+
+        setMemory(locals.s, 0);
+        locals.s.sessionId = state.get().nextSessionId;
+        locals.s.user = qpi.invocator();
+        locals.s.modelId = input.modelId;
+        locals.s.lineageId = input.lineageId;
+        if (input.lineageId != QGRAFT_NO_LINEAGE)
+        {
+            locals.s.lineageSeedCount = state.get().lineages.get(input.lineageId).seedCount;
+        }
+        locals.s.nodeIndex = locals.pickOut.nodeIndex;
+        locals.s.ask = state.get().nodes.get(locals.pickOut.nodeIndex).ask.get(input.modelId);
+        locals.s.budget = qpi.invocationReward() - state.get().minFee;
+        locals.s.status = QGRAFT_SESSION_OPEN;
+        locals.s.openTick = qpi.tick();
+        locals.s.expiresTick = qpi.tick() + input.durationTicks;
+        state.mut().sessions.set(locals.slot, locals.s);
+        state.mut().nextSessionId++;
+        state.mut().heldEscrow += locals.s.budget;
+
+        locals.n = state.get().nodes.get(locals.pickOut.nodeIndex);
+        locals.n.openSessions++;
+        state.mut().nodes.set(locals.pickOut.nodeIndex, locals.n);
+
+        // the opening fee is split like any other fee
+        locals.feeIn.charge = state.get().minFee;
+        locals.feeIn.modelId = input.modelId;
+        locals.feeIn.lineageId = input.lineageId;
+        locals.feeIn.nodeIndex = locals.pickOut.nodeIndex;
+        locals.feeIn.holdVerifierShare = false;
+        CALL(SplitFee, locals.feeIn, locals.feeOut);
+
+        output.sessionId = locals.s.sessionId;
+        output.nodeIndex = locals.s.nodeIndex;
+        output.ask = locals.s.ask;
+    }
+
+    // The host settles the user's latest signed receipt state. Pays the new tokens at the
+    // session's ask, then samples receipts from this batch for checking.
+    struct SettleBatch_input
+    {
+        uint64 sessionId;
+        uint64 receiptCount;                        // total receipts so far (cumulative)
+        uint64 cumulativeTokens;                    // total output tokens so far
+        id receiptRoot;                             // Merkle root over all receipt leaves so far
+        Array<sint8, 64> userSignature;             // user's signature over the ReceiptState digest
+    };
+    struct SettleBatch_output { uint32 returnCode; sint64 paid; uint32 sampled; };
+    struct SettleBatch_locals
+    {
+        uint64 slot;
+        Session s;
+        ReceiptState rs;
+        id digest;
+        sint64 owedTotal;
+        sint64 owedNow;
+        uint64 newReceipts;
+        uint64 samples;
+        uint64 k;
+        SplitFee_input feeIn;
+        SplitFee_output feeOut;
+        SampleEntropy e;
+        id h;
+        Sample smp;
+        uint64 sampleSlot;
+    };
+    PUBLIC_PROCEDURE_WITH_LOCALS(SettleBatch)
+    {
+        if (qpi.invocationReward() > 0)
+        {
+            qpi.transfer(qpi.invocator(), qpi.invocationReward());
+        }
+        locals.slot = mod<uint64>(input.sessionId, QGRAFT_MAX_SESSIONS);
+        locals.s = state.get().sessions.get(locals.slot);
+        if (locals.s.sessionId != input.sessionId || locals.s.status == QGRAFT_SESSION_CLOSED)
+        {
+            output.returnCode = QGRAFT_ERR_WRONG_STATE;
+            return;
+        }
+        if (state.get().nodes.get(locals.s.nodeIndex).owner != qpi.invocator())
+        {
+            output.returnCode = QGRAFT_ERR_NOT_ALLOWED;
+            return;
+        }
+        if (input.receiptCount <= locals.s.receiptsSettled || input.cumulativeTokens < locals.s.tokensSettled)
+        {
+            output.returnCode = QGRAFT_ERR_BAD_INPUT;
+            return;
+        }
+
+        // the user signed exactly this state, so the host can't invent receipts or inflate tokens
+        locals.rs.sessionId = input.sessionId;
+        locals.rs.receiptCount = input.receiptCount;
+        locals.rs.cumulativeTokens = input.cumulativeTokens;
+        locals.rs.receiptRoot = input.receiptRoot;
+        locals.digest = qpi.K12(locals.rs);
+        // TODO(review): confirm the QPI signature-check call and its argument types.
+        if (!qpi.signatureValidity(locals.s.user, locals.digest, input.userSignature))
+        {
+            output.returnCode = QGRAFT_ERR_BAD_SIGNATURE;
+            return;
+        }
+
+        locals.owedTotal = div<sint64>(locals.s.ask * (sint64)input.cumulativeTokens + 999LL, 1000LL);
+        if (locals.owedTotal > locals.s.budget)
+        {
+            locals.owedTotal = locals.s.budget;             // the budget caps what can be owed
+        }
+        locals.owedNow = locals.owedTotal - locals.s.paid;
+        locals.newReceipts = input.receiptCount - locals.s.receiptsSettled;
+
+        if (locals.owedNow > 0)
+        {
+            locals.feeIn.charge = locals.owedNow;
+            locals.feeIn.modelId = locals.s.modelId;
+            locals.feeIn.lineageId = locals.s.lineageId;
+            locals.feeIn.nodeIndex = locals.s.nodeIndex;
+            locals.feeIn.holdVerifierShare = false;          // peers on session checks are paid peerCheckFee
+            CALL(SplitFee, locals.feeIn, locals.feeOut);
+            locals.s.paid += locals.owedNow;
+            state.mut().heldEscrow -= locals.owedNow;
+            output.paid = locals.owedNow;
+        }
+
+        // sample receipts from this batch: about checkBps of them, at least one, at most four
+        locals.samples = div<uint64>(locals.newReceipts * (uint64)state.get().nodes.get(locals.s.nodeIndex).checkBps + 9999ULL, 10000ULL);
+        if (locals.samples > QGRAFT_MAX_SAMPLES_PER_BATCH)
+        {
+            locals.samples = QGRAFT_MAX_SAMPLES_PER_BATCH;
+        }
+        for (locals.k = 0; locals.k < locals.samples; locals.k++)
+        {
+            locals.e.digest = qpi.getPrevSpectrumDigest();
+            locals.e.salt = input.receiptRoot;
+            locals.e.a = input.sessionId;
+            locals.e.b = locals.k;
+            locals.h = qpi.K12(locals.e);
+            setMemory(locals.smp, 0);
+            locals.smp.sampleId = state.get().nextSampleId;
+            locals.smp.sessionId = input.sessionId;
+            locals.smp.receiptIndex = locals.s.receiptsSettled + mod<uint64>(locals.h.u64._0, locals.newReceipts);
+            locals.smp.receiptRoot = input.receiptRoot;
+            locals.smp.revealBy = qpi.tick() + QGRAFT_REVEAL_WINDOW_TICKS;
+            locals.smp.status = QGRAFT_SAMPLE_AWAITING;
+            locals.sampleSlot = mod<uint64>(state.get().nextSampleId, QGRAFT_MAX_SAMPLES);
+            state.mut().samples.set(locals.sampleSlot, locals.smp);
+            state.mut().nextSampleId++;
+        }
+        output.sampled = (uint32)locals.samples;
+
+        locals.s.receiptsSettled = input.receiptCount;
+        locals.s.tokensSettled = input.cumulativeTokens;
+        locals.s.receiptRoot = input.receiptRoot;
+        state.mut().sessions.set(locals.slot, locals.s);
+    }
+
+    // The host reveals a sampled receipt with its Merkle proof. If the proof matches the
+    // settled root, the receipt goes to a peer check like any other answer.
+    struct RevealReceipt_input
+    {
+        uint64 sampleId;
+        id inputHash;
+        id outputCommit;                            // K12(outputHash, outputTokens) for this receipt
+        uint64 outputTokens;
+        Array<id, QGRAFT_MERKLE_DEPTH> proof;
+        uint32 proofLength;
+    };
+    struct RevealReceipt_output { uint32 returnCode; uint64 checkId; };
+    struct RevealReceipt_locals
+    {
+        uint64 slot;
+        Sample smp;
+        Session s;
+        ReceiptLeaf leaf;
+        MerklePair pair;
+        id h;
+        uint64 index;
+        uint32 level;
+        OpenCheck_input chkIn;
+        OpenCheck_output chkOut;
+    };
+    PUBLIC_PROCEDURE_WITH_LOCALS(RevealReceipt)
+    {
+        if (qpi.invocationReward() > 0)
+        {
+            qpi.transfer(qpi.invocator(), qpi.invocationReward());
+        }
+        locals.slot = mod<uint64>(input.sampleId, QGRAFT_MAX_SAMPLES);
+        locals.smp = state.get().samples.get(locals.slot);
+        if (locals.smp.sampleId != input.sampleId || locals.smp.status != QGRAFT_SAMPLE_AWAITING
+            || qpi.tick() > locals.smp.revealBy || input.proofLength > QGRAFT_MERKLE_DEPTH)
+        {
+            output.returnCode = QGRAFT_ERR_WRONG_STATE;
+            return;
+        }
+        locals.s = state.get().sessions.get(mod<uint64>(locals.smp.sessionId, QGRAFT_MAX_SESSIONS));
+        if (state.get().nodes.get(locals.s.nodeIndex).owner != qpi.invocator())
+        {
+            output.returnCode = QGRAFT_ERR_NOT_ALLOWED;
+            return;
+        }
+
+        // recompute the root from the leaf and the proof
+        locals.leaf.sessionId = locals.smp.sessionId;
+        locals.leaf.receiptIndex = locals.smp.receiptIndex;
+        locals.leaf.inputHash = input.inputHash;
+        locals.leaf.outputCommit = input.outputCommit;
+        locals.leaf.outputTokens = input.outputTokens;
+        locals.h = qpi.K12(locals.leaf);
+        locals.index = locals.smp.receiptIndex;
+        for (locals.level = 0; locals.level < input.proofLength; locals.level++)
+        {
+            if (mod<uint64>(locals.index, 2ULL) == 0)
+            {
+                locals.pair.left = locals.h;
+                locals.pair.right = input.proof.get(locals.level);
+            }
+            else
+            {
+                locals.pair.left = input.proof.get(locals.level);
+                locals.pair.right = locals.h;
+            }
+            locals.h = qpi.K12(locals.pair);
+            locals.index = div<uint64>(locals.index, 2ULL);
+        }
+        if (locals.h != locals.smp.receiptRoot)
+        {
+            output.returnCode = QGRAFT_ERR_BAD_PROOF;
+            return;
+        }
+
+        locals.smp.status = QGRAFT_SAMPLE_REVEALED;
+        locals.chkIn.inputHash = input.inputHash;
+        locals.chkIn.outputCommit = input.outputCommit;
+        locals.chkIn.payer = locals.s.user;
+        locals.chkIn.charged = div<sint64>(locals.s.ask * (sint64)input.outputTokens + 999LL, 1000LL);
+        locals.chkIn.heldReward = 0;
+        locals.chkIn.modelId = locals.s.modelId;
+        locals.chkIn.serverIndex = locals.s.nodeIndex;
+        locals.chkIn.sessionId = locals.smp.sessionId;
+        locals.chkIn.receiptIndex = locals.smp.receiptIndex;
+        CALL(OpenCheck, locals.chkIn, locals.chkOut);
+        locals.smp.checkId = locals.chkOut.checkId;
+        output.checkId = locals.chkOut.checkId;
+        state.mut().samples.set(locals.slot, locals.smp);
+    }
+
+    // A host that doesn't reveal a sampled receipt in time can't prove the answer: slashed.
+    struct ExpireSample_input { uint64 sampleId; };
+    struct ExpireSample_output { uint32 returnCode; };
+    struct ExpireSample_locals { uint64 slot; Sample smp; Session s; Slash_input sIn; Slash_output sOut; };
+    PUBLIC_PROCEDURE_WITH_LOCALS(ExpireSample)
+    {
+        if (qpi.invocationReward() > 0)
+        {
+            qpi.transfer(qpi.invocator(), qpi.invocationReward());
+        }
+        locals.slot = mod<uint64>(input.sampleId, QGRAFT_MAX_SAMPLES);
+        locals.smp = state.get().samples.get(locals.slot);
+        if (locals.smp.sampleId != input.sampleId || locals.smp.status != QGRAFT_SAMPLE_AWAITING || qpi.tick() <= locals.smp.revealBy)
+        {
+            output.returnCode = QGRAFT_ERR_WRONG_STATE;
+            return;
+        }
+        locals.smp.status = QGRAFT_SAMPLE_EXPIRED;
+        locals.s = state.get().sessions.get(mod<uint64>(locals.smp.sessionId, QGRAFT_MAX_SESSIONS));
+        locals.sIn.nodeIndex = locals.s.nodeIndex;
+        locals.sIn.amount = state.get().minFee * state.get().slashMultiple;
+        CALL(Slash, locals.sIn, locals.sOut);
+        if (locals.sOut.slashed > 0)
+        {
+            qpi.burn(locals.sOut.slashed);
+            state.mut().totalBurned += locals.sOut.slashed;
+        }
+        state.mut().samples.set(locals.slot, locals.smp);
+    }
+
+    // Close a session. The host may close at once. The user (or anyone, after expiry) starts a
+    // grace period so the host can settle the latest receipts; FinalizeSession then refunds
+    // the unused budget and frees the host's session slot.
+    struct CloseSession_input { uint64 sessionId; };
+    struct CloseSession_output { uint32 returnCode; };
+    struct CloseSession_locals { uint64 slot; Session s; bit isHost; };
+    PUBLIC_PROCEDURE_WITH_LOCALS(CloseSession)
+    {
+        if (qpi.invocationReward() > 0)
+        {
+            qpi.transfer(qpi.invocator(), qpi.invocationReward());
+        }
+        locals.slot = mod<uint64>(input.sessionId, QGRAFT_MAX_SESSIONS);
+        locals.s = state.get().sessions.get(locals.slot);
+        if (locals.s.sessionId != input.sessionId || locals.s.status != QGRAFT_SESSION_OPEN)
+        {
+            output.returnCode = QGRAFT_ERR_WRONG_STATE;
+            return;
+        }
+        locals.isHost = state.get().nodes.get(locals.s.nodeIndex).owner == qpi.invocator();
+        if (!locals.isHost && qpi.invocator() != locals.s.user && qpi.tick() <= locals.s.expiresTick)
+        {
+            output.returnCode = QGRAFT_ERR_NOT_ALLOWED;
+            return;
+        }
+        locals.s.status = QGRAFT_SESSION_CLOSING;
+        locals.s.finalizeTick = locals.isHost ? qpi.tick() : qpi.tick() + QGRAFT_SESSION_GRACE_TICKS;
+        state.mut().sessions.set(locals.slot, locals.s);
+    }
+
+    struct FinalizeSession_input { uint64 sessionId; };
+    struct FinalizeSession_output { uint32 returnCode; sint64 refunded; };
+    struct FinalizeSession_locals { uint64 slot; Session s; Node n; };
+    PUBLIC_PROCEDURE_WITH_LOCALS(FinalizeSession)
+    {
+        if (qpi.invocationReward() > 0)
+        {
+            qpi.transfer(qpi.invocator(), qpi.invocationReward());
+        }
+        locals.slot = mod<uint64>(input.sessionId, QGRAFT_MAX_SESSIONS);
+        locals.s = state.get().sessions.get(locals.slot);
+        if (locals.s.sessionId != input.sessionId || locals.s.status != QGRAFT_SESSION_CLOSING || qpi.tick() < locals.s.finalizeTick)
+        {
+            output.returnCode = QGRAFT_ERR_WRONG_STATE;
+            return;
+        }
+        output.refunded = locals.s.budget - locals.s.paid;
+        if (output.refunded > 0)
+        {
+            qpi.transfer(locals.s.user, output.refunded);
+            state.mut().heldEscrow -= output.refunded;
+        }
+        locals.s.status = QGRAFT_SESSION_CLOSED;
+        state.mut().sessions.set(locals.slot, locals.s);
+        locals.n = state.get().nodes.get(locals.s.nodeIndex);
+        if (locals.n.openSessions > 0)
+        {
+            locals.n.openSessions--;
+        }
+        state.mut().nodes.set(locals.s.nodeIndex, locals.n);
+    }
+
+    // ------------------------------------------------------------------------ checking
+
+    // The randomly picked peer reports the output commitment it got by re-running the input.
+    // The server must give the peer the prompt off-chain; a peer that can't get it reports a
+    // zero commitment, which counts as a disagreement and goes to computors.
+    struct PeerCheck_input { uint64 checkId; id outputCommit; };
+    struct PeerCheck_output { uint32 returnCode; bit agreed; };
+    struct PeerCheck_locals { uint64 slot; Check c; Node server; Node peer; };
+    PUBLIC_PROCEDURE_WITH_LOCALS(PeerCheck)
+    {
+        if (qpi.invocationReward() > 0)
+        {
+            qpi.transfer(qpi.invocator(), qpi.invocationReward());
+        }
+        locals.slot = mod<uint64>(input.checkId, QGRAFT_MAX_CHECKS);
+        locals.c = state.get().checks.get(locals.slot);
+        if (locals.c.checkId != input.checkId || locals.c.status != QGRAFT_CHECK_PEER || qpi.tick() > locals.c.deadlineTick)
+        {
+            output.returnCode = QGRAFT_ERR_WRONG_STATE;
+            return;
+        }
+        locals.peer = state.get().nodes.get(locals.c.checkerIndex);
+        if (locals.peer.owner != qpi.invocator())
+        {
+            output.returnCode = QGRAFT_ERR_NOT_ALLOWED;
+            return;
+        }
+        locals.peer.peerChecks++;
+        if (input.outputCommit == locals.c.outputCommit)
+        {
+            output.agreed = true;
+            locals.c.status = QGRAFT_CHECK_VERIFIED;
+            qpi.transfer(locals.peer.owner, locals.c.checkReward);
+            locals.peer.peerEarnings += locals.c.checkReward;
+            locals.c.checkReward = 0;
+            locals.server = state.get().nodes.get(locals.c.serverIndex);
+            locals.server.passed++;
+            locals.server.checkBps = div<sint64>(locals.server.checkBps * 3LL, 4LL);
+            if (locals.server.checkBps < state.get().baseCheckBps)
+            {
+                locals.server.checkBps = state.get().baseCheckBps;
+            }
+            state.mut().nodes.set(locals.c.serverIndex, locals.server);
+        }
+        else
+        {
+            locals.c.status = QGRAFT_CHECK_DISPUTED;
+            locals.c.peerCommit = input.outputCommit;
+            locals.c.deadlineTick = qpi.tick() + QGRAFT_CHECK_WINDOW_TICKS;
+        }
+        state.mut().nodes.set(locals.c.checkerIndex, locals.peer);
+        state.mut().checks.set(locals.slot, locals.c);
+    }
+
+    // Computors attest the commitment they got by re-running. Accepted for checks with no
+    // peer, disputed checks, and peer checks whose peer went silent. 451 decide.
+    struct AttestCheck_input { uint64 checkId; uint32 computorIndex; id outputCommit; };
     struct AttestCheck_output { uint32 returnCode; bit decided; bit serverWasRight; };
     struct AttestCheck_locals
     {
@@ -1328,7 +1953,7 @@ public:
         Slash_input sIn;
         Slash_output sOut;
         uint64 slot;
-        Request req;
+        Check c;
         Node n;
         sint64 rest;
         sint64 bounty;
@@ -1347,32 +1972,32 @@ public:
             output.returnCode = QGRAFT_ERR_NOT_COMPUTOR;
             return;
         }
-        locals.slot = mod<uint64>(input.requestId, QGRAFT_MAX_REQUESTS);
-        locals.req = state.get().requests.get(locals.slot);
-        if (locals.req.requestId != input.requestId)
+        locals.slot = mod<uint64>(input.checkId, QGRAFT_MAX_CHECKS);
+        locals.c = state.get().checks.get(locals.slot);
+        if (locals.c.checkId != input.checkId)
         {
             output.returnCode = QGRAFT_ERR_NOT_FOUND;
             return;
         }
-        if (locals.req.status == QGRAFT_REQ_PEER_CHECK && qpi.tick() > locals.req.checkUntilTick)
+        if (locals.c.status == QGRAFT_CHECK_PEER && qpi.tick() > locals.c.deadlineTick)
         {
             // the peer went silent: computors take over; its held reward goes to the pool
             // TODO(review): penalise silent peers lightly so peer duty isn't ignored
-            state.mut().verifierPool += locals.req.checkReward;
-            locals.req.checkReward = 0;
-            locals.req.status = QGRAFT_REQ_CHECKING;
-            locals.req.checkUntilTick = qpi.tick() + QGRAFT_CHECK_WINDOW_TICKS;
-            state.mut().requests.set(locals.slot, locals.req);
+            state.mut().verifierPool += locals.c.checkReward;
+            locals.c.checkReward = 0;
+            locals.c.status = QGRAFT_CHECK_COMPUTORS;
+            locals.c.deadlineTick = qpi.tick() + QGRAFT_CHECK_WINDOW_TICKS;
+            state.mut().checks.set(locals.slot, locals.c);
         }
-        if ((locals.req.status != QGRAFT_REQ_CHECKING && locals.req.status != QGRAFT_REQ_DISPUTED)
-            || qpi.tick() > locals.req.checkUntilTick)
+        if ((locals.c.status != QGRAFT_CHECK_COMPUTORS && locals.c.status != QGRAFT_CHECK_DISPUTED)
+            || qpi.tick() > locals.c.deadlineTick)
         {
             output.returnCode = QGRAFT_ERR_WRONG_STATE;
             return;
         }
 
         locals.voteIn.kind = QGRAFT_VOTE_CHECK;
-        locals.voteIn.subjectId = input.requestId;
+        locals.voteIn.subjectId = input.checkId;
         locals.voteIn.computorIndex = input.computorIndex;
         locals.voteIn.value = input.outputCommit;
         CALL(CastVote, locals.voteIn, locals.voteOut);
@@ -1383,18 +2008,18 @@ public:
         }
         output.decided = true;
 
-        if (locals.voteOut.value == locals.req.outputCommit)
+        if (locals.voteOut.value == locals.c.outputCommit)
         {
             // the server was right; a disputing peer lied and is slashed
             output.serverWasRight = true;
-            locals.req.status = QGRAFT_REQ_VERIFIED;
-            locals.n = state.get().nodes.get(locals.req.nodeIndex);
+            locals.c.status = QGRAFT_CHECK_VERIFIED;
+            locals.n = state.get().nodes.get(locals.c.serverIndex);
             locals.n.passed++;
-            state.mut().nodes.set(locals.req.nodeIndex, locals.n);
-            if (locals.req.checkerIndex != QGRAFT_NONE && locals.req.peerCommit != NULL_ID)
+            state.mut().nodes.set(locals.c.serverIndex, locals.n);
+            if (locals.c.checkerIndex != QGRAFT_NONE && locals.c.peerCommit != NULL_ID)
             {
-                locals.sIn.nodeIndex = locals.req.checkerIndex;
-                locals.sIn.amount = locals.req.charged * state.get().slashMultiple;
+                locals.sIn.nodeIndex = locals.c.checkerIndex;
+                locals.sIn.amount = locals.c.charged * state.get().slashMultiple;
                 CALL(Slash, locals.sIn, locals.sOut);
                 if (locals.sOut.slashed > 0)
                 {
@@ -1405,23 +2030,27 @@ public:
         }
         else
         {
-            // the server was wrong: slash it, refund the requester, reward an honest peer
-            locals.req.status = QGRAFT_REQ_SLASHED;
-            locals.sIn.nodeIndex = locals.req.nodeIndex;
-            locals.sIn.amount = locals.req.charged * state.get().slashMultiple;
+            // the server was wrong: slash it, refund the payer, reward an honest peer
+            locals.c.status = QGRAFT_CHECK_SLASHED;
+            locals.sIn.nodeIndex = locals.c.serverIndex;
+            locals.sIn.amount = locals.c.charged * state.get().slashMultiple;
+            if (locals.sIn.amount < state.get().minFee * state.get().slashMultiple)
+            {
+                locals.sIn.amount = state.get().minFee * state.get().slashMultiple;
+            }
             CALL(Slash, locals.sIn, locals.sOut);
             locals.rest = locals.sOut.slashed;
-            if (locals.rest >= locals.req.charged)
+            if (locals.rest >= locals.c.charged)
             {
-                qpi.transfer(locals.req.requester, locals.req.charged);
-                locals.rest -= locals.req.charged;
+                qpi.transfer(locals.c.payer, locals.c.charged);
+                locals.rest -= locals.c.charged;
             }
-            if (locals.req.checkerIndex != QGRAFT_NONE && locals.voteOut.value == locals.req.peerCommit)
+            if (locals.c.checkerIndex != QGRAFT_NONE && locals.voteOut.value == locals.c.peerCommit)
             {
                 locals.bounty = div<sint64>(locals.rest, 2LL);  // the peer that caught it earns half
-                qpi.transfer(state.get().nodes.get(locals.req.checkerIndex).owner, locals.bounty + locals.req.checkReward);
+                qpi.transfer(state.get().nodes.get(locals.c.checkerIndex).owner, locals.bounty + locals.c.checkReward);
                 locals.rest -= locals.bounty;
-                locals.req.checkReward = 0;
+                locals.c.checkReward = 0;
             }
             if (locals.rest > 0)
             {
@@ -1429,12 +2058,12 @@ public:
                 state.mut().totalBurned += locals.rest;
             }
         }
-        if (locals.req.checkReward > 0)
+        if (locals.c.checkReward > 0)
         {
-            state.mut().verifierPool += locals.req.checkReward;
-            locals.req.checkReward = 0;
+            state.mut().verifierPool += locals.c.checkReward;
+            locals.c.checkReward = 0;
         }
-        state.mut().requests.set(locals.slot, locals.req);
+        state.mut().checks.set(locals.slot, locals.c);
     }
 
     // ------------------------------------------------------------------------ evolution
@@ -1660,7 +2289,7 @@ public:
             locals.variable = input.data.variableOptions.variable;
             locals.value = input.data.variableOptions.value;
             locals.valid = input.type == ProposalTypes::VariableYesNo
-                && locals.variable >= QGRAFT_VAR_ACTIVATE_MODEL && locals.variable <= QGRAFT_VAR_SLASH_MULTIPLE
+                && locals.variable >= QGRAFT_VAR_ACTIVATE_MODEL && locals.variable <= QGRAFT_VAR_PEER_CHECK_FEE
                 && locals.value >= 0;
             if (locals.valid && locals.variable == QGRAFT_VAR_ACTIVATE_MODEL)
             {
@@ -1743,8 +2372,12 @@ public:
         state.mut().baseCheckBps = QGRAFT_DEFAULT_BASE_CHECK_BPS;
         state.mut().newNodeCheckBps = QGRAFT_DEFAULT_NEW_NODE_CHECK_BPS;
         state.mut().slashMultiple = QGRAFT_DEFAULT_SLASH_MULTIPLE;
+        state.mut().peerCheckFee = QGRAFT_DEFAULT_PEER_CHECK_FEE;
         state.mut().proposalFee = 1000000;
         state.mut().nextRequestId = 1;
+        state.mut().nextSessionId = 1;
+        state.mut().nextSampleId = 1;
+        state.mut().nextCheckId = 1;
     }
 
     // Each epoch, re-check that one random shard of one random active model is retrievable.
@@ -1921,6 +2554,10 @@ public:
             {
                 state.mut().slashMultiple = locals.value;
             }
+            else if (locals.variable == QGRAFT_VAR_PEER_CHECK_FEE && locals.value >= 0)
+            {
+                state.mut().peerCheckFee = locals.value;
+            }
             else if (locals.variable == QGRAFT_VAR_SHAREHOLDER_BPS && locals.value >= 0 && locals.value <= 10000)
             {
                 state.mut().shareholderBps = locals.value;
@@ -2048,21 +2685,31 @@ public:
         REGISTER_USER_FUNCTION(GetLineage, 4);
         REGISTER_USER_FUNCTION(GetRequest, 5);
         REGISTER_USER_FUNCTION(GetNode, 6);
+        REGISTER_USER_FUNCTION(GetSession, 7);
+        REGISTER_USER_FUNCTION(GetSample, 8);
+        REGISTER_USER_FUNCTION(GetCheck, 9);
 
         REGISTER_USER_PROCEDURE(ProposeModel, 1);
         REGISTER_USER_PROCEDURE(RegisterNode, 2);
         REGISTER_USER_PROCEDURE(SetHosting, 3);
-        REGISTER_USER_PROCEDURE(ExitNode, 4);
-        REGISTER_USER_PROCEDURE(RequestInference, 5);
-        REGISTER_USER_PROCEDURE(SubmitAnswer, 6);
-        REGISTER_USER_PROCEDURE(PeerCheck, 7);
+        REGISTER_USER_PROCEDURE(SetCapacity, 4);
+        REGISTER_USER_PROCEDURE(ExitNode, 5);
+        REGISTER_USER_PROCEDURE(RequestInference, 6);
+        REGISTER_USER_PROCEDURE(SubmitAnswer, 7);
         REGISTER_USER_PROCEDURE(ExpireRequest, 8);
-        REGISTER_USER_PROCEDURE(AttestCheck, 9);
-        REGISTER_USER_PROCEDURE(CommitHiddenTests, 10);
-        REGISTER_USER_PROCEDURE(SubmitLineage, 11);
-        REGISTER_USER_PROCEDURE(RevealHiddenTests, 12);
-        REGISTER_USER_PROCEDURE(AttestChampion, 13);
-        REGISTER_USER_PROCEDURE(AttestEvolution, 14);
+        REGISTER_USER_PROCEDURE(OpenSession, 9);
+        REGISTER_USER_PROCEDURE(SettleBatch, 10);
+        REGISTER_USER_PROCEDURE(RevealReceipt, 11);
+        REGISTER_USER_PROCEDURE(ExpireSample, 12);
+        REGISTER_USER_PROCEDURE(CloseSession, 13);
+        REGISTER_USER_PROCEDURE(FinalizeSession, 14);
+        REGISTER_USER_PROCEDURE(PeerCheck, 15);
+        REGISTER_USER_PROCEDURE(AttestCheck, 16);
+        REGISTER_USER_PROCEDURE(CommitHiddenTests, 17);
+        REGISTER_USER_PROCEDURE(SubmitLineage, 18);
+        REGISTER_USER_PROCEDURE(RevealHiddenTests, 19);
+        REGISTER_USER_PROCEDURE(AttestChampion, 20);
+        REGISTER_USER_PROCEDURE(AttestEvolution, 21);
 
         REGISTER_USER_PROCEDURE_NOTIFICATION(NotifyContentRead);
         REGISTER_USER_PROCEDURE_NOTIFICATION(NotifyHttpRead);
