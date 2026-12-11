@@ -33,7 +33,7 @@ body:
       label: Setup
       options:
         - label: Ran inside Docker
-        - label: A Lite node was running on the same machine
+        - label: A Bob or Lite node was running on the same machine
   - type: textarea
     id: notes
     attributes:

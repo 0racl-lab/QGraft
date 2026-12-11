@@ -1,6 +1,6 @@
 # Guardians pilot: Host and Prep modes
 
-A try-it-yourself kit for the proposal in [PROPOSAL.md](PROPOSAL.md). One sidecar runs next to a Lite node and offers two opt-in modes:
+A try-it-yourself kit for the proposal in [PROPOSAL.md](PROPOSAL.md). One sidecar runs next to a Bob or Lite node and offers two opt-in modes:
 
 - **Host:** a small ternary AI model answers inference checks. The monitor sends a prompt and compares the answer's hash with the known right one.
 - **Prep:** the node runs deterministic data-prep jobs (normalise, filter, deduplicate, tokenize) that turn raw text into training shards for the home-grown model. The monitor re-runs a job and compares the shard hash.
@@ -12,7 +12,7 @@ Everything here runs on a normal CPU. No GPU, no change to the Lite node, no sma
 | Path | What it is |
 |---|---|
 | [`PROPOSAL.md`](PROPOSAL.md) | The open letter to the Guardians team |
-| `Dockerfile`, `docker-compose.yml` | The operator sidecar, ready to run next to `qubiccore/lite` |
+| `Dockerfile`, `docker-compose.yml` | The operator sidecar, ready to run next to a Bob or Lite node |
 | `sidecar/server.py` | The sidecar: answers checks on port 8471 |
 | `monitor/monitor.py` | The Guardians side: prepare an epoch, check nodes, reveal and audit |
 | `harness.py` | Collects an anonymous sample from your machine (optional to share) |
@@ -30,6 +30,10 @@ Everything here runs on a normal CPU. No GPU, no change to the Lite node, no sma
 
 ---
 
+## Who should try it first
+
+**Bob node operators**, then Lite operators who want to. At epoch 243 the Guardians network had about 61 healthy Bob nodes but only about 5 fully healthy Lite nodes, so Bob is where the spare capacity is. The pilot aims for **5–10 volunteer operators**: what matters is how many different operators and machines take part, not the number of nodes one operator runs. If you run several nodes, one sample per distinct machine type is most useful.
+
 ## For operators: run the sidecar
 
 With Docker, from this folder:
@@ -40,7 +44,7 @@ docker run -d --name qgraft-sidecar --restart unless-stopped \
   --cpus 1 --memory 512m -p 8471:8471 qgraft-sidecar:pilot-v1
 ```
 
-Or with Compose (sidecar only, if your Lite node already runs via the Guardians script):
+Or with Compose (sidecar only, next to a Bob or Lite node you already run):
 
 ```bash
 docker compose up -d qgraft-sidecar
@@ -60,7 +64,7 @@ curl -s -X POST localhost:8471/v1/infer -d '{"prompt":"23+45="}'
 
 Without Docker: `pip install numpy`, then `python3 sidecar/server.py`.
 
-The sidecar refuses to start if its model isn't the published one, needs no outbound network access, and is capped at 1 CPU and 512 MB in the examples so it can't starve the Lite node.
+The sidecar refuses to start if its model isn't the published one, needs no outbound network access, and is capped at 1 CPU and 512 MB in the examples so it can't starve the Bob or Lite node beside it.
 
 ## Optional: share a sample
 
@@ -69,7 +73,7 @@ If you'd like to help prove determinism across real hardware, run the harness an
 ```bash
 python3 harness.py --alias mynode                     # determinism, speed, memory
 python3 harness.py --node http://127.0.0.1:8471       # plus an end-to-end sidecar check
-python3 harness.py --lite-running                     # flag that a Lite node was running too
+python3 harness.py --lite-running                     # flag that a Bob or Lite node was running too
 # inside Docker:
 docker run --rm qgraft-sidecar:pilot-v1 python harness.py
 ```
@@ -116,7 +120,7 @@ On the reference machine (Intel Xeon, AVX2/AVX512, Linux), outside Docker:
 - The same determinism and Prep digests with numpy 2.5.3 and with numpy 2.1.3 (the version pinned in the image).
 - Harness end to end; see [`samples/reference-sample-x86_64.json`](samples/reference-sample-x86_64.json).
 
-Not yet tested: building and running the Docker image, ARM machines, AMD CPUs, and running alongside a live Lite node. That's what samples are for.
+Not yet tested: building and running the Docker image, ARM machines, AMD CPUs, and running alongside a live Bob or Lite node. That's what samples are for.
 
 ## Licence
 

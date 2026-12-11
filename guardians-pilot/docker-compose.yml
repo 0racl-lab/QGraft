@@ -1,5 +1,5 @@
-# Example: the QGraft sidecar next to a Qubic Lite node.
-# If you already run Lite with the Guardians script, start only the sidecar:
+# Example: the QGraft sidecar next to a Qubic Bob or Lite node.
+# If you already run a Bob or Lite node, start only the sidecar:
 #   docker compose up -d qgraft-sidecar
 services:
   qubic-lite:

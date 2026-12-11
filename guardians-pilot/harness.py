@@ -128,7 +128,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--node", help="URL of a running sidecar to check end to end")
     ap.add_argument("--alias", default="", help="optional display name for the report")
-    ap.add_argument("--lite-running", action="store_true", help="tick if a Lite node was running on this machine")
+    ap.add_argument("--lite-running", action="store_true", help="tick if a Bob or Lite node was running on this machine")
     ap.add_argument("--out-dir", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "samples"))
     args = ap.parse_args()
 

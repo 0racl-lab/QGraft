@@ -4,9 +4,9 @@
 
 ## Summary
 
-Add an opt-in **inference check** to Network Guardians scoring: the monitor sends a fixed prompt to a small AI model running beside a Lite node, and the node must return the exact expected output hash. Correct answers earn points, as uptime and sync do today.
+Add an opt-in **inference check** to Network Guardians scoring: the monitor sends a fixed prompt to a small AI model running beside a Bob or Lite node, and the node must return the exact expected output hash. Correct answers earn points, as uptime and sync do today.
 
-It needs no change to Qubic core, consensus or the Lite node, and no smart contract. It adds one check to the monitor and one optional Docker sidecar for operators. In return, it turns the Lite network from paid availability into a proven, decentralised AI compute network, and tests the key property (identical AI output on every machine) across hundreds of real nodes.
+It needs no change to Qubic core, consensus or the Bob and Lite nodes, and no smart contract. It adds one check to the monitor and one optional Docker sidecar for operators. In return, it turns the Guardians network from paid availability into a proven, decentralised AI compute network, and tests the key property (identical AI output on every machine) across real machines, starting with 5–10 volunteer operators.
 
 ## Try it now
 
@@ -16,10 +16,28 @@ Everything in this proposal can be tried today from this folder: a Docker sideca
 
 Guardians rewards currently pay for being online and in sync. That strengthens the network, but the work itself produces nothing anyone outside Qubic would pay for. An inference check makes the same machines prove they can do useful work, and sets up a path where users eventually pay for it.
 
-- **Lite node hardware already fits.** Lite nodes run strong AVX2/AVX512 CPUs with plenty of RAM. A ternary language model, with every weight set to -1, 0 or +1, runs fast on exactly that hardware, with no GPU.
+- **Guardians hardware already fits.** Bob nodes (AVX2, about 16 GB of RAM) and Lite nodes (AVX2/AVX512, about 64 GB) are capable CPU machines. A ternary language model, with every weight set to -1, 0 or +1, runs fast on exactly that hardware, with no GPU.
 - **The answer can be checked without trust.** Ternary inference can be done entirely in integer maths, so every honest machine returns bit-identical output for the same prompt. The monitor knows the correct output hash in advance, so a node can't fake the work, and the check is as cheap as the existing health checks.
-- **It fits Qubic's story.** Ternary logic, CPU-based compute and useful proof-of-work are already Qubic's themes. This puts them to work on the Lite network that Guardians is growing.
+- **It fits Qubic's story.** Ternary logic, CPU-based compute and useful proof-of-work are already Qubic's themes. This puts them to work on the node network that Guardians is growing.
 - **It's proven at small scale.** The QGraft prototype ([github.com/0racl-lab/qgraft](https://github.com/0racl-lab/qgraft)) trains a small ternary model, evolves it with seed-encoded mutations, and verifies it by recomputation. Rebuilds were bit-identical, and a cheating participant was caught every time.
+
+## Who the pilot is for
+
+The pilot starts with Bob nodes and a small group of volunteer operators, because that is where the network's healthy capacity is today.
+
+| Node type | Registered | Online and healthy | Notes |
+| --- | --- | --- | --- |
+| Bob | 71 | about 61 | Stable; lighter machines with no tick-keeping pressure |
+| Lite | 24 | about 5 | Most report missing historical data or log events |
+| Total | 95 | about 66 | Roughly 30–40 independent operators; about 30 Bob nodes share one naming pattern |
+
+Figures from the Guardians nodes page at epoch 243.
+
+- **Bob first.** Bob nodes are the larger, steadier pool and have headroom for a small sidecar. Lite operators are welcome to opt in.
+- **5–10 volunteer operators.** Enough to measure real throughput, memory and any effect on sync scores across different hardware, before any scoring change.
+- **Many operators, not just many nodes.** Results from one operator's many nodes prove less than results from many operators. The pilot counts operators, and later stages make sure a node is never checked by its own operator.
+
+A rough capacity estimate, to be replaced by pilot measurements: if each of about 66 healthy nodes gave one CPU core to a 125M ternary model at around 50 tokens per second, the network would produce about 3,300 tokens per second, or roughly 285 million a day. That is small next to mainstream AI services but ample for the first Qubic uses: contract checks, oracle data parsing and a developer docs assistant.
 
 ## How the pilot works
 
@@ -44,8 +62,8 @@ The change is small on both sides, and operators who don't opt in are unaffected
 
 **For operators**
 
-- One optional Docker container next to `qubiccore/lite`, exposing one inference port. It ships the reference model and code, pinned by hash.
-- Expected footprint: a 125M ternary model is about 25 MB on disk and well under 1 GB of RAM while running. Each check takes a fraction of a CPU-second on Lite-class hardware. These are estimates to confirm in the pilot.
+- One optional Docker container next to a Bob or Lite node, exposing one inference port. It ships the reference model and code, pinned by hash.
+- Expected footprint: a 125M ternary model is about 25 MB on disk and well under 1 GB of RAM while running. Each check takes a fraction of a CPU-second on Guardians-class hardware. These are estimates to confirm in the pilot.
 - No new identity: the sidecar answers under the node's existing operator ID, so the one-node-per-IP and one-type-per-operator rules stay as they are.
 
 ## An optional second mode: Prep
@@ -83,7 +101,7 @@ The main technical risk is non-determinism across CPUs; the main abuse risk is o
 | Output differs across CPUs | Honest nodes fail checks | Integer-only reference code, no floating point; a pre-pilot test on several CPU types (AVX2, AVX512, AMD and Intel) |
 | One machine answers for many nodes | Relay abuse, unearned points | Existing one-node-per-IP rule; tight time limits; unpredictable prompts from a committed secret seed |
 | Answers shared between nodes | Points without running the model | Prompts are random per check and unknown until sent; at most a few seconds to answer |
-| Sidecar slows the Lite node | Worse sync scores | Small model, CPU limits on the container; measured during the pilot |
+| Sidecar slows the host node | Worse sync scores | Small model, CPU limits on the container; measured during the pilot |
 | Model or code tampering | Wrong expected answers | Weights and code pinned by hash; seed revealed after each epoch so anyone can audit |
 
 **Open questions for the Guardians team**
@@ -99,7 +117,7 @@ The ask is a yes in principle to a small pilot; everything on the operator side 
 
 1. **0racl-lab:** publish the 125M reference model, integer-only inference code and sidecar image, all pinned by hash.
 2. **0racl-lab:** run the determinism test across several CPU types and publish the results.
-3. **Guardians team:** add the check to the monitor for a handful of volunteer nodes.
+3. **Guardians team:** add the check to the monitor for 5–10 volunteer operators, Bob nodes first.
 4. **Together:** run one epoch as a pilot, review pass rates, footprint and response times, then decide on scoring.
 
 **Links**

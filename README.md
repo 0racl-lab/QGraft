@@ -100,13 +100,13 @@ These are design decisions still to settle, with the current leaning:
 | Area | Procedures | What they do |
 |---|---|---|
 | Model registry | `ProposeModel` + [ContentRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/content-read.md) callback | Register a model as up to 32 shard hashes (each ≤ 64 MiB), its certified integer engine, licence and optional creator royalty; [ContentRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/content-read.md) confirms every shard is retrievable; a shareholder vote activates it. Many models can be active. One random shard of one active model is re-checked each epoch. |
-| Nodes | `RegisterNode`, `SetHosting`, `SetCapacity`, `ExitNode` | Post a bond; choose which models to host and the ask per 1,000 output tokens for each; cap concurrent sessions; leave with the bond released only after open sessions are closed and every answer could still be checked |
+| Operators and nodes | `RegisterOperator`, `RegisterNode`, `SetHosting`, `SetCapacity`, `ExitNode` | Register once as an operator with a bond, then add nodes under it, each with its own bond; choose which models to host and the ask per 1,000 output tokens for each; cap concurrent sessions; leave with the bond released only after open sessions are closed and every answer could still be checked |
 | Sessions (chat) | `OpenSession`, `SettleBatch`, `RevealReceipt`, `ExpireSample`, `CloseSession`, `FinalizeSession` | One transaction opens a session with a budget and a random host; queries then run off-chain with user-signed receipts; the host settles the latest signed state in batches; sampled receipts are revealed with Merkle proofs and checked; unused budget is refunded on close (see [Routing and scaling](#routing-and-scaling)) |
 | Single requests | `RequestInference` + [HttpRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/http-read.md) callback, `SubmitAnswer`, `ExpireRequest` | One-off queries, and the path for queries that need an [HttpRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/http-read.md) snapshot locked into the input; the requester pays the host's ask for tokens actually produced and gets the rest of the escrow back |
 | Checking | `PeerCheck`, `AttestCheck` | One check record per sampled answer, from either path. It is re-run first by another host of the same model; agreement pays the peer; a mismatch or a silent peer goes to a 451-computor quorum, which slashes whoever was wrong; a peer that catches a cheat earns half the slash |
 | Evolution | `CommitHiddenTests`, `SubmitLineage`, `RevealHiddenTests`, `AttestChampion`, `AttestEvolution` | Quorum commit to hidden tests; miners submit seed extensions with a deposit; reveal; computors attest the champion's and every submission's score on the same tests; at epoch end the best verified submission that beats the champion is grafted on |
 | Governance | `SetShareholderProposal` | Yes/no votes to activate or retire a model, open or close a lineage (bound to one model), or change minimum ask, minimum fee, split, bond, check rate and slash size |
-| Read-only | `GetInfo`, `GetModel`, `GetModelMarket`, `GetLineage`, `GetRequest`, `GetSession`, `GetSample`, `GetCheck`, `GetNode` | What users, nodes and checkers need, including each model's host count and cheapest and dearest ask |
+| Read-only | `GetInfo`, `GetModel`, `GetModelMarket`, `GetLineage`, `GetRequest`, `GetSession`, `GetSample`, `GetCheck`, `GetOperator`, `GetNode` | What users, nodes and checkers need, including each model's host count and cheapest and dearest ask |
 
 At epoch end the contract pays royalties per live seed, returns honest miners' deposits, pays the verifier pool to computors in proportion to their attestations, and pays shareholder dividends if a vote has turned them on.
 
@@ -162,6 +162,18 @@ On-chain load grows with sessions and batches, not with the number of queries: a
 - **Failover.** If a host goes quiet, the user closes the session, gets the unused budget back after the grace period, and opens a new one with a fresh host. Answers already received keep their signed receipts.
 
 Opening a session waits a few seconds for tick finality. After that, every query is a direct connection, and the network does almost no per-query work.
+
+## Operators and diversity
+
+Network capacity is only as trustworthy as the number of **independent operators** behind it. At epoch 243 the Guardians network had about 66 healthy nodes (about 61 Bob, about 5 Lite), but roughly 30 of the Bob nodes share one naming pattern and probably one operator. Checks between two nodes of the same operator prove little, and an operator with half the nodes would otherwise get half the work.
+
+The contract treats operators as first-class:
+
+- **Operators register once** (`RegisterOperator`) with an operator bond, then add nodes under them (`RegisterNode`), each with its own node key and bond.
+- **Peers come from a different operator.** A sampled answer is never re-run by a node of the server's own operator. If no other operator hosts the model, computors check it instead.
+- **A cap on any operator's share.** When sessions are assigned, operators already holding more than a set share of open sessions (25% by default, changeable by vote) are skipped while other operators have room. If only large operators have capacity, they still get the session.
+
+The limit: the chain can't prove that two operator records belong to different people. The operator bond makes splitting into many fake operators expensive, and off-chain signals such as Guardians' duplicate-IP checks help further.
 
 ## Verification and penalties
 
@@ -427,7 +439,7 @@ The technology works in principle; the real test is whether people will host the
 
 ### Will operators host?
 
-Yes, if hosting pays more than it costs, needs no extra work, can't hurt their Guardians rewards and doesn't expose them legally. The small ternary model adds almost no cost to a machine already running a Lite node. The legal side is the hidden blocker: operators won't host a general chatbot under their name, so the market starts with narrow, public, testable tasks, approved models only, a verified safety filter and a per-category opt-out. The [Network Guardians pilot](guardians-pilot/README.md) tests the hosting side first.
+Yes, if hosting pays more than it costs, needs no extra work, can't hurt their Guardians rewards and doesn't expose them legally. The small ternary model adds almost no cost to a machine already running a Bob or Lite node, and Bob nodes are the larger, steadier pool to start with. The legal side is the hidden blocker: operators won't host a general chatbot under their name, so the market starts with narrow, public, testable tasks, approved models only, a verified safety filter and a per-category opt-out. The [Network Guardians pilot](guardians-pilot/README.md) tests the hosting side first.
 
 ### Operator modes: host or train
 

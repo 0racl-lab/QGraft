@@ -42,6 +42,15 @@ using namespace QPI;
 //   - Close/FinalizeSession: unused budget is refunded after a short grace period.
 //   On-chain load grows with sessions and batches, not with the number of queries.
 //
+// OPERATORS
+//   - An operator registers once (with a bond) and adds nodes under it. Peer checks always use
+//     a node from a DIFFERENT operator, and no operator is assigned more than a set share of
+//     open sessions while other operators have room. One operator running many nodes can't
+//     check its own work or dominate assignment.
+//   - Limit: the chain can't prove two operator records are different people. The operator
+//     bond makes splitting into many fake operators costly; off-chain signals (Guardians'
+//     duplicate-IP checks) help further.
+//
 // CHECKING
 //   - A random sample of answers is re-run. First by a PEER: another node hosting the same
 //     model, picked at random. Agreement settles it and pays the peer. A mismatch (or a silent
@@ -92,6 +101,7 @@ constexpr uint64 QGRAFT_MAX_SAMPLES = 4096;          // ring
 constexpr uint64 QGRAFT_MAX_SAMPLES_PER_BATCH = 4;
 constexpr uint32 QGRAFT_MERKLE_DEPTH = 24;           // up to 16.7M receipts per session
 constexpr uint32 QGRAFT_DEFAULT_MAX_SESSIONS_PER_NODE = 16;
+constexpr uint64 QGRAFT_MAX_OPERATORS = 512;
 
 constexpr sint64 QGRAFT_MAX_CREATOR_BPS = 1000;          // creator royalty cap: 10%
 
@@ -109,6 +119,8 @@ constexpr sint64 QGRAFT_DEFAULT_BASE_CHECK_BPS = 500;
 constexpr sint64 QGRAFT_DEFAULT_NEW_NODE_CHECK_BPS = 5000;
 constexpr sint64 QGRAFT_DEFAULT_SLASH_MULTIPLE = 50;
 constexpr sint64 QGRAFT_DEFAULT_PEER_CHECK_FEE = 1000;   // paid to a peer checking a session receipt
+constexpr sint64 QGRAFT_DEFAULT_OPERATOR_BOND = 100000000;
+constexpr sint64 QGRAFT_DEFAULT_MAX_OPERATOR_SHARE_BPS = 2500;  // max 25% of open sessions per operator
 
 // proposal variables
 constexpr uint64 QGRAFT_VAR_ACTIVATE_MODEL = 1;    // value = modelId
@@ -125,6 +137,8 @@ constexpr uint64 QGRAFT_VAR_SHAREHOLDER_BPS = 11;
 constexpr uint64 QGRAFT_VAR_BASE_CHECK_BPS = 12;
 constexpr uint64 QGRAFT_VAR_SLASH_MULTIPLE = 13;
 constexpr uint64 QGRAFT_VAR_PEER_CHECK_FEE = 14;
+constexpr uint64 QGRAFT_VAR_MAX_OPERATOR_SHARE_BPS = 15;
+constexpr uint64 QGRAFT_VAR_OPERATOR_BOND = 16;
 
 // licences accepted for commercial hosting
 constexpr uint8 QGRAFT_LICENCE_MIT = 1;
@@ -238,6 +252,19 @@ public:
         uint32 reserved;
     };
 
+    // An operator: one person or organisation running one or more nodes.
+    struct Operator
+    {
+        id key;                                     // the operator's own identity
+        sint64 bond;
+        uint64 alias;                               // up to 8 ASCII chars, display only
+        uint32 nodes;
+        uint32 openSessions;
+        uint16 registeredEpoch;
+        uint16 reserved;
+        uint32 reserved2;
+    };
+
     struct Node
     {
         Array<sint64, QGRAFT_MAX_MODELS> ask;       // QU per 1,000 output tokens; 0 = not hosting
@@ -253,6 +280,7 @@ public:
         uint32 exitTick;
         uint32 maxSessions;                         // concurrent sessions this node accepts
         uint32 openSessions;
+        uint64 operatorIndex;                       // which operator runs this node
     };
 
     struct Request
@@ -398,12 +426,16 @@ public:
         HashMap<id, uint64, QGRAFT_MAX_VOTES> voteSlot;
         HashMap<sint64, uint64, QGRAFT_MAX_REQUESTS> httpQueryToRequest;
         HashMap<sint64, uint64, 1024> contentQueryToShard;               // model * 64 + shard
-        HashMap<id, uint64, QGRAFT_MAX_NODES> nodeByOwner;                // owner -> index + 1
+        HashMap<id, uint64, QGRAFT_MAX_NODES> nodeByOwner;                // node key -> index + 1
+        Array<Operator, QGRAFT_MAX_OPERATORS> operators;
+        HashMap<id, uint64, QGRAFT_MAX_OPERATORS> operatorByKey;          // operator key -> index + 1
 
         uint64 modelCount;
         uint64 activeModels;
         uint64 nodeCount;
         uint64 activeNodes;
+        uint64 operatorCount;
+        uint64 totalOpenSessions;
         uint64 nextRequestId;
         uint64 nextSessionId;
         uint64 nextSampleId;
@@ -425,6 +457,8 @@ public:
         sint64 newNodeCheckBps;
         sint64 slashMultiple;
         sint64 peerCheckFee;
+        sint64 operatorBond;
+        sint64 maxOperatorShareBps;
         sint64 proposalFee;
 
         sint64 verifierPool;
@@ -542,54 +576,75 @@ public:
 
     // Pick, from tick entropy, one active node hosting the model at or below maxPrice,
     // optionally excluding one node (the server, when picking a peer checker).
-    struct PickNode_input { uint64 modelId; sint64 maxPrice; uint64 exclude; uint64 salt; bit needCapacity; };
+    // Pick, from tick entropy, one active node hosting the model at or below maxPrice.
+    //   exclude          a node index to skip (the server, when picking a peer)
+    //   excludeOperator  an operator to skip entirely (the server's operator, for peers)
+    //   needCapacity     only nodes with a free session slot
+    //   applyShareCap    skip operators already holding maxOperatorShareBps of open sessions
+    struct PickNode_input { uint64 modelId; sint64 maxPrice; uint64 exclude; uint64 excludeOperator; uint64 salt; bit needCapacity; bit applyShareCap; };
     struct PickNode_output { bit ok; uint64 nodeIndex; };
     struct PickNode_locals
     {
         SampleEntropy e;
         id h;
         Node n;
+        Operator op;
         uint64 eligible;
         uint64 target;
         uint64 seen;
         uint64 i;
+        uint64 pass;
+        bit ok;
     };
     PRIVATE_FUNCTION_WITH_LOCALS(PickNode)
     {
-        for (locals.i = 0; locals.i < state.get().nodeCount; locals.i++)
+        // pass 0 counts eligible nodes, pass 1 walks to the randomly chosen one
+        for (locals.pass = 0; locals.pass < 2; locals.pass++)
         {
-            locals.n = state.get().nodes.get(locals.i);
-            if (locals.i != input.exclude && locals.n.status == QGRAFT_NODE_ACTIVE
-                && locals.n.ask.get(input.modelId) > 0 && locals.n.ask.get(input.modelId) <= input.maxPrice
-                && (!input.needCapacity || locals.n.openSessions < locals.n.maxSessions))
+            if (locals.pass == 1)
             {
-                locals.eligible++;
+                if (locals.eligible == 0)
+                {
+                    return;
+                }
+                // TODO(review): confirm the preferred QPI entropy source.
+                locals.e.digest = qpi.getPrevSpectrumDigest();
+                locals.e.a = input.salt;
+                locals.e.b = input.modelId;
+                locals.h = qpi.K12(locals.e);
+                locals.target = mod<uint64>(locals.h.u64._0, locals.eligible);
             }
-        }
-        if (locals.eligible == 0)
-        {
-            return;
-        }
-        // TODO(review): confirm the preferred QPI entropy source.
-        locals.e.digest = qpi.getPrevSpectrumDigest();
-        locals.e.a = input.salt;
-        locals.e.b = input.modelId;
-        locals.h = qpi.K12(locals.e);
-        locals.target = mod<uint64>(locals.h.u64._0, locals.eligible);
-        for (locals.i = 0; locals.i < state.get().nodeCount; locals.i++)
-        {
-            locals.n = state.get().nodes.get(locals.i);
-            if (locals.i != input.exclude && locals.n.status == QGRAFT_NODE_ACTIVE
-                && locals.n.ask.get(input.modelId) > 0 && locals.n.ask.get(input.modelId) <= input.maxPrice
-                && (!input.needCapacity || locals.n.openSessions < locals.n.maxSessions))
+            for (locals.i = 0; locals.i < state.get().nodeCount; locals.i++)
             {
-                if (locals.seen == locals.target)
+                locals.n = state.get().nodes.get(locals.i);
+                locals.ok = locals.i != input.exclude && locals.n.status == QGRAFT_NODE_ACTIVE
+                    && locals.n.ask.get(input.modelId) > 0 && locals.n.ask.get(input.modelId) <= input.maxPrice
+                    && locals.n.operatorIndex != input.excludeOperator
+                    && (!input.needCapacity || locals.n.openSessions < locals.n.maxSessions);
+                if (locals.ok && input.applyShareCap)
+                {
+                    locals.op = state.get().operators.get(locals.n.operatorIndex);
+                    locals.ok = (sint64)locals.op.openSessions * 10000LL
+                        < state.get().maxOperatorShareBps * ((sint64)state.get().totalOpenSessions + 1LL);
+                }
+                if (!locals.ok)
+                {
+                    continue;
+                }
+                if (locals.pass == 0)
+                {
+                    locals.eligible++;
+                }
+                else if (locals.seen == locals.target)
                 {
                     output.ok = true;
                     output.nodeIndex = locals.i;
                     return;
                 }
-                locals.seen++;
+                else
+                {
+                    locals.seen++;
+                }
             }
         }
     }
@@ -638,7 +693,9 @@ public:
         locals.pickIn.maxPrice = locals.req.maxPrice;
         locals.pickIn.exclude = QGRAFT_NONE;
         locals.pickIn.salt = locals.req.requestId;
+        locals.pickIn.excludeOperator = QGRAFT_NONE;
         locals.pickIn.needCapacity = false;
+        locals.pickIn.applyShareCap = false;
         CALL(PickNode, locals.pickIn, locals.pickOut);
         if (!locals.pickOut.ok)
         {
@@ -806,6 +863,20 @@ public:
         }
     }
 
+    struct GetOperator_input { id key; };
+    struct GetOperator_output { uint32 returnCode; uint64 operatorIndex; Operator op; };
+    struct GetOperator_locals { uint64 idx; };
+    PUBLIC_FUNCTION_WITH_LOCALS(GetOperator)
+    {
+        if (!state.get().operatorByKey.get(input.key, locals.idx))
+        {
+            output.returnCode = QGRAFT_ERR_NOT_FOUND;
+            return;
+        }
+        output.operatorIndex = locals.idx - 1;
+        output.op = state.get().operators.get(locals.idx - 1);
+    }
+
     struct GetNode_input { id owner; };
     struct GetNode_output { uint32 returnCode; uint64 nodeIndex; Node node; };
     struct GetNode_locals { uint64 idx; };
@@ -941,15 +1012,68 @@ public:
 
     // ------------------------------------------------------------------------ nodes
 
-    struct RegisterNode_input {};
+    // Register as an operator (once), with the operator bond. Nodes are then added under it.
+    struct RegisterOperator_input { uint64 alias; };
+    struct RegisterOperator_output { uint32 returnCode; uint64 operatorIndex; };
+    struct RegisterOperator_locals { Operator op; uint64 idx; };
+    PUBLIC_PROCEDURE_WITH_LOCALS(RegisterOperator)
+    {
+        if (state.get().operatorByKey.get(qpi.invocator(), locals.idx))
+        {
+            output.returnCode = QGRAFT_ERR_WRONG_STATE;        // already registered
+        }
+        else if (state.get().operatorCount >= QGRAFT_MAX_OPERATORS)
+        {
+            output.returnCode = QGRAFT_ERR_FULL;
+        }
+        else if (qpi.invocationReward() < state.get().operatorBond)
+        {
+            output.returnCode = QGRAFT_ERR_PAYMENT;
+        }
+        if (output.returnCode != QGRAFT_OK)
+        {
+            if (qpi.invocationReward() > 0)
+            {
+                qpi.transfer(qpi.invocator(), qpi.invocationReward());
+            }
+            return;
+        }
+        locals.op.key = qpi.invocator();
+        locals.op.bond = state.get().operatorBond;
+        locals.op.alias = input.alias;
+        locals.op.registeredEpoch = qpi.epoch();
+        output.operatorIndex = state.get().operatorCount;
+        state.mut().operators.set(output.operatorIndex, locals.op);
+        state.mut().operatorByKey.set(qpi.invocator(), output.operatorIndex + 1);
+        state.mut().operatorCount++;
+        state.mut().heldBonds += locals.op.bond;
+        if (qpi.invocationReward() > locals.op.bond)
+        {
+            qpi.transfer(qpi.invocator(), qpi.invocationReward() - locals.op.bond);
+        }
+    }
+
+    // An operator adds a node (identified by the node's own key, which signs its answers and
+    // settlements) and pays its bond. Calling again for an existing node tops up its bond;
+    // the node key itself may also top up.
+    struct RegisterNode_input { id nodeKey; };
     struct RegisterNode_output { uint32 returnCode; uint64 nodeIndex; };
-    struct RegisterNode_locals { Node n; uint64 idx; };
+    struct RegisterNode_locals { Node n; Operator op; uint64 idx; uint64 opIdx; };
     PUBLIC_PROCEDURE_WITH_LOCALS(RegisterNode)
     {
-        if (state.get().nodeByOwner.get(qpi.invocator(), locals.idx))
+        if (state.get().nodeByOwner.get(input.nodeKey, locals.idx))
         {
-            locals.n = state.get().nodes.get(locals.idx - 1);       // top up an existing bond
-            locals.n.bond += qpi.invocationReward();
+            locals.n = state.get().nodes.get(locals.idx - 1);
+            if (qpi.invocator() != input.nodeKey && qpi.invocator() != state.get().operators.get(locals.n.operatorIndex).key)
+            {
+                output.returnCode = QGRAFT_ERR_NOT_ALLOWED;
+                if (qpi.invocationReward() > 0)
+                {
+                    qpi.transfer(qpi.invocator(), qpi.invocationReward());
+                }
+                return;
+            }
+            locals.n.bond += qpi.invocationReward();            // top up an existing bond
             if (locals.n.status == QGRAFT_NODE_SUSPENDED && locals.n.bond >= state.get().minBond)
             {
                 locals.n.status = QGRAFT_NODE_ACTIVE;
@@ -961,26 +1085,37 @@ public:
             output.nodeIndex = locals.idx - 1;
             return;
         }
-        if (qpi.invocationReward() < state.get().minBond || state.get().nodeCount >= QGRAFT_MAX_NODES)
+        if (!state.get().operatorByKey.get(qpi.invocator(), locals.opIdx))
+        {
+            output.returnCode = QGRAFT_ERR_NOT_ALLOWED;             // register as an operator first
+        }
+        else if (qpi.invocationReward() < state.get().minBond || state.get().nodeCount >= QGRAFT_MAX_NODES)
         {
             output.returnCode = (qpi.invocationReward() < state.get().minBond) ? QGRAFT_ERR_PAYMENT : QGRAFT_ERR_FULL;
+        }
+        if (output.returnCode != QGRAFT_OK)
+        {
             if (qpi.invocationReward() > 0)
             {
                 qpi.transfer(qpi.invocator(), qpi.invocationReward());
             }
             return;
         }
-        locals.n.owner = qpi.invocator();
+        locals.n.owner = input.nodeKey;
+        locals.n.operatorIndex = locals.opIdx - 1;
         locals.n.bond = qpi.invocationReward();
         locals.n.checkBps = state.get().newNodeCheckBps;
         locals.n.status = QGRAFT_NODE_ACTIVE;
         locals.n.maxSessions = QGRAFT_DEFAULT_MAX_SESSIONS_PER_NODE;
         output.nodeIndex = state.get().nodeCount;
         state.mut().nodes.set(output.nodeIndex, locals.n);
-        state.mut().nodeByOwner.set(qpi.invocator(), output.nodeIndex + 1);
+        state.mut().nodeByOwner.set(input.nodeKey, output.nodeIndex + 1);
         state.mut().nodeCount++;
         state.mut().activeNodes++;
         state.mut().heldBonds += locals.n.bond;
+        locals.op = state.get().operators.get(locals.opIdx - 1);
+        locals.op.nodes++;
+        state.mut().operators.set(locals.opIdx - 1, locals.op);
     }
 
     // Choose a model to host and its ask per 1,000 output tokens. ask = 0 stops hosting it.
@@ -1122,8 +1257,10 @@ public:
         locals.pickIn.modelId = input.modelId;
         locals.pickIn.maxPrice = 0x7FFFFFFFFFFFFFFFLL;    // any price: checking, not buying
         locals.pickIn.exclude = input.serverIndex;
+        locals.pickIn.excludeOperator = state.get().nodes.get(input.serverIndex).operatorIndex;   // never the same operator
         locals.pickIn.salt = locals.c.checkId ^ 0x5EEDULL;
         locals.pickIn.needCapacity = false;
+        locals.pickIn.applyShareCap = false;
         CALL(PickNode, locals.pickIn, locals.pickOut);
         if (locals.pickOut.ok)
         {
@@ -1493,6 +1630,7 @@ public:
     {
         Session s;
         Node n;
+        Operator op;
         uint64 slot;
         PickNode_input pickIn;
         PickNode_output pickOut;
@@ -1531,9 +1669,16 @@ public:
             locals.pickIn.modelId = input.modelId;
             locals.pickIn.maxPrice = input.maxPricePerKiloToken;
             locals.pickIn.exclude = QGRAFT_NONE;
+            locals.pickIn.excludeOperator = QGRAFT_NONE;
             locals.pickIn.salt = state.get().nextSessionId ^ 0x5E55ULL;
             locals.pickIn.needCapacity = true;
+            locals.pickIn.applyShareCap = true;          // spread sessions across operators first
             CALL(PickNode, locals.pickIn, locals.pickOut);
+            if (!locals.pickOut.ok)
+            {
+                locals.pickIn.applyShareCap = false;     // only big operators have room: allow them
+                CALL(PickNode, locals.pickIn, locals.pickOut);
+            }
             if (!locals.pickOut.ok)
             {
                 output.returnCode = QGRAFT_ERR_NO_HOSTS;
@@ -1570,6 +1715,10 @@ public:
         locals.n = state.get().nodes.get(locals.pickOut.nodeIndex);
         locals.n.openSessions++;
         state.mut().nodes.set(locals.pickOut.nodeIndex, locals.n);
+        locals.op = state.get().operators.get(locals.n.operatorIndex);
+        locals.op.openSessions++;
+        state.mut().operators.set(locals.n.operatorIndex, locals.op);
+        state.mut().totalOpenSessions++;
 
         // the opening fee is split like any other fee
         locals.feeIn.charge = state.get().minFee;
@@ -1856,7 +2005,7 @@ public:
 
     struct FinalizeSession_input { uint64 sessionId; };
     struct FinalizeSession_output { uint32 returnCode; sint64 refunded; };
-    struct FinalizeSession_locals { uint64 slot; Session s; Node n; };
+    struct FinalizeSession_locals { uint64 slot; Session s; Node n; Operator op; };
     PUBLIC_PROCEDURE_WITH_LOCALS(FinalizeSession)
     {
         if (qpi.invocationReward() > 0)
@@ -1884,6 +2033,16 @@ public:
             locals.n.openSessions--;
         }
         state.mut().nodes.set(locals.s.nodeIndex, locals.n);
+        locals.op = state.get().operators.get(locals.n.operatorIndex);
+        if (locals.op.openSessions > 0)
+        {
+            locals.op.openSessions--;
+        }
+        state.mut().operators.set(locals.n.operatorIndex, locals.op);
+        if (state.get().totalOpenSessions > 0)
+        {
+            state.mut().totalOpenSessions--;
+        }
     }
 
     // ------------------------------------------------------------------------ checking
@@ -2289,7 +2448,7 @@ public:
             locals.variable = input.data.variableOptions.variable;
             locals.value = input.data.variableOptions.value;
             locals.valid = input.type == ProposalTypes::VariableYesNo
-                && locals.variable >= QGRAFT_VAR_ACTIVATE_MODEL && locals.variable <= QGRAFT_VAR_PEER_CHECK_FEE
+                && locals.variable >= QGRAFT_VAR_ACTIVATE_MODEL && locals.variable <= QGRAFT_VAR_OPERATOR_BOND
                 && locals.value >= 0;
             if (locals.valid && locals.variable == QGRAFT_VAR_ACTIVATE_MODEL)
             {
@@ -2314,7 +2473,7 @@ public:
             }
             else if (locals.valid && (locals.variable == QGRAFT_VAR_NODE_BPS || locals.variable == QGRAFT_VAR_VERIFIER_BPS
                      || locals.variable == QGRAFT_VAR_ROYALTY_BPS || locals.variable == QGRAFT_VAR_SHAREHOLDER_BPS
-                     || locals.variable == QGRAFT_VAR_BASE_CHECK_BPS))
+                     || locals.variable == QGRAFT_VAR_BASE_CHECK_BPS || locals.variable == QGRAFT_VAR_MAX_OPERATOR_SHARE_BPS))
             {
                 locals.valid = locals.value <= 10000;
             }
@@ -2373,6 +2532,8 @@ public:
         state.mut().newNodeCheckBps = QGRAFT_DEFAULT_NEW_NODE_CHECK_BPS;
         state.mut().slashMultiple = QGRAFT_DEFAULT_SLASH_MULTIPLE;
         state.mut().peerCheckFee = QGRAFT_DEFAULT_PEER_CHECK_FEE;
+        state.mut().operatorBond = QGRAFT_DEFAULT_OPERATOR_BOND;
+        state.mut().maxOperatorShareBps = QGRAFT_DEFAULT_MAX_OPERATOR_SHARE_BPS;
         state.mut().proposalFee = 1000000;
         state.mut().nextRequestId = 1;
         state.mut().nextSessionId = 1;
@@ -2558,6 +2719,14 @@ public:
             {
                 state.mut().peerCheckFee = locals.value;
             }
+            else if (locals.variable == QGRAFT_VAR_MAX_OPERATOR_SHARE_BPS && locals.value > 0 && locals.value <= 10000)
+            {
+                state.mut().maxOperatorShareBps = locals.value;
+            }
+            else if (locals.variable == QGRAFT_VAR_OPERATOR_BOND && locals.value > 0)
+            {
+                state.mut().operatorBond = locals.value;
+            }
             else if (locals.variable == QGRAFT_VAR_SHAREHOLDER_BPS && locals.value >= 0 && locals.value <= 10000)
             {
                 state.mut().shareholderBps = locals.value;
@@ -2688,6 +2857,7 @@ public:
         REGISTER_USER_FUNCTION(GetSession, 7);
         REGISTER_USER_FUNCTION(GetSample, 8);
         REGISTER_USER_FUNCTION(GetCheck, 9);
+        REGISTER_USER_FUNCTION(GetOperator, 10);
 
         REGISTER_USER_PROCEDURE(ProposeModel, 1);
         REGISTER_USER_PROCEDURE(RegisterNode, 2);
@@ -2710,6 +2880,7 @@ public:
         REGISTER_USER_PROCEDURE(RevealHiddenTests, 19);
         REGISTER_USER_PROCEDURE(AttestChampion, 20);
         REGISTER_USER_PROCEDURE(AttestEvolution, 21);
+        REGISTER_USER_PROCEDURE(RegisterOperator, 22);
 
         REGISTER_USER_PROCEDURE_NOTIFICATION(NotifyContentRead);
         REGISTER_USER_PROCEDURE_NOTIFICATION(NotifyHttpRead);
