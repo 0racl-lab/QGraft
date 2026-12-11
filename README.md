@@ -10,7 +10,7 @@ Build a paid-per-response inference market as a Qubic smart contract. A home-gro
 
 - **The contract holds rules and money:** the model's hash, the evolved lineage (seed list), escrow, fees, penalties.
 - **Inference nodes run the model:** off the tick path, asynchronously, like Oracle Machine nodes.
-- **Oracle Machines supply outside data:** fetched and hash-locked *before* inference, so every answer stays re-runnable. Proposed oracles for this, including HttpRead (one value from an approved web API) and ContentRead (a file read by its SHA-256 hash): [qubic-oracle-designs](https://github.com/0racl-lab/qubic-oracle-designs).
+- **Oracle Machines supply outside data:** fetched and hash-locked *before* inference, so every answer stays re-runnable. Proposed oracles for this, including [HttpRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/http-read.md) (one value from an approved web API) and [ContentRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/content-read.md) (a file read by its SHA-256 hash): [qubic-oracle-designs](https://github.com/0racl-lab/qubic-oracle-designs).
 - **Computors check:** randomised spot-check recomputation, quorum on disputes.
 - **Evolvers improve the model:** Aigarth-style seed lineages, selected on commit-reveal hidden tests, paid a royalty per use.
 
@@ -51,7 +51,7 @@ The **inference contract** is the only part that lives on-chain. It runs inside 
 - **routing rules** (which lineage answers which kind of prompt)
 - the **hidden-test commits** used to pick each epoch's champion lineage
 
-The model weights themselves (about 400 MB for a 2B ternary model) are far too big for contract state. They're stored as shards of up to 64 MiB (ContentRead's file limit), distributed off-chain, and anyone can check each shard against its on-chain hash.
+The model weights themselves (about 400 MB for a 2B ternary model) are far too big for contract state. They're stored as shards of up to 64 MiB ([ContentRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/content-read.md)'s file limit), distributed off-chain, and anyone can check each shard against its on-chain hash.
 
 ### What is an oracle here?
 
@@ -65,8 +65,8 @@ In QGraft, oracles do **not** run the AI. Their job is narrower:
 
 Two proposed oracles in [qubic-oracle-designs](https://github.com/0racl-lab/qubic-oracle-designs) fit this directly:
 
-- **HttpRead** reads one value from an approved, reviewed web API, pinned to a past timestamp or final figure. That's the outside-data snapshot a prompt can depend on.
-- **ContentRead** reads a file by its SHA-256 hash, using only bytes that match the hash. The same pattern suits the model itself: the contract keeps only the weights' hash on-chain, and the file can be fetched from IPFS, Arweave or mirrors without trusting any one host.
+- **[HttpRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/http-read.md)** reads one value from an approved, reviewed web API, pinned to a past timestamp or final figure. That's the outside-data snapshot a prompt can depend on.
+- **[ContentRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/content-read.md)** reads a file by its SHA-256 hash, using only bytes that match the hash. The same pattern suits the model itself: the contract keeps only the weights' hash on-chain, and the file can be fetched from IPFS, Arweave or mirrors without trusting any one host.
 
 This split matters because the two kinds of work are trusted in opposite ways. **Oracle data can't be recomputed**, so it needs several independent sources agreeing. **Inference can be recomputed**, so one node does the work and a few others check it. Keeping them separate also keeps blame separate: bad oracle data is disputed in the oracle system, never by slashing inference nodes that ran the model correctly.
 
@@ -95,14 +95,14 @@ These are design decisions still to settle, with the current leaning:
 
 ## Smart contract sketch
 
-[`contracts/QGraft.h`](contracts/QGraft.h) is the inference marketplace written as a Qubic QPI contract, assuming ContentRead and HttpRead are live. It follows qubic/core contract conventions and the FeedRegistry contract in qubic-oracle-designs. It is a **design sketch**: not compiled against qubic/core and not reviewed. A GitHub Action runs Qubic's `contract-verify` tool on it at every push, plus a compile check against a small mock of the QPI API ([`contracts/test/`](contracts/test/)) that catches syntax, name and field errors; run it locally with `sh contracts/test/check.sh`.
+[`contracts/QGraft.h`](contracts/QGraft.h) is the inference marketplace written as a Qubic QPI contract, assuming [ContentRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/content-read.md) and [HttpRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/http-read.md) are live. It follows qubic/core contract conventions and the [FeedRegistry](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/contracts/FeedRegistry.h) contract in qubic-oracle-designs. It is a **design sketch**: not compiled against qubic/core and not reviewed. A GitHub Action runs Qubic's `contract-verify` tool on it at every push, plus a compile check against a small mock of the QPI API ([`contracts/test/`](contracts/test/)) that catches syntax, name and field errors; run it locally with `sh contracts/test/check.sh`.
 
 | Area | Procedures | What they do |
 |---|---|---|
-| Model registry | `ProposeModel` + ContentRead callback | Register a model as up to 32 shard hashes (each ≤ 64 MiB), its certified integer engine, licence and optional creator royalty; ContentRead confirms every shard is retrievable; a shareholder vote activates it. Many models can be active. One random shard of one active model is re-checked each epoch. |
+| Model registry | `ProposeModel` + [ContentRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/content-read.md) callback | Register a model as up to 32 shard hashes (each ≤ 64 MiB), its certified integer engine, licence and optional creator royalty; [ContentRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/content-read.md) confirms every shard is retrievable; a shareholder vote activates it. Many models can be active. One random shard of one active model is re-checked each epoch. |
 | Nodes | `RegisterNode`, `SetHosting`, `SetCapacity`, `ExitNode` | Post a bond; choose which models to host and the ask per 1,000 output tokens for each; cap concurrent sessions; leave with the bond released only after open sessions are closed and every answer could still be checked |
 | Sessions (chat) | `OpenSession`, `SettleBatch`, `RevealReceipt`, `ExpireSample`, `CloseSession`, `FinalizeSession` | One transaction opens a session with a budget and a random host; queries then run off-chain with user-signed receipts; the host settles the latest signed state in batches; sampled receipts are revealed with Merkle proofs and checked; unused budget is refunded on close (see [Routing and scaling](#routing-and-scaling)) |
-| Single requests | `RequestInference` + HttpRead callback, `SubmitAnswer`, `ExpireRequest` | One-off queries, and the path for queries that need an HttpRead snapshot locked into the input; the requester pays the host's ask for tokens actually produced and gets the rest of the escrow back |
+| Single requests | `RequestInference` + [HttpRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/http-read.md) callback, `SubmitAnswer`, `ExpireRequest` | One-off queries, and the path for queries that need an [HttpRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/http-read.md) snapshot locked into the input; the requester pays the host's ask for tokens actually produced and gets the rest of the escrow back |
 | Checking | `PeerCheck`, `AttestCheck` | One check record per sampled answer, from either path. It is re-run first by another host of the same model; agreement pays the peer; a mismatch or a silent peer goes to a 451-computor quorum, which slashes whoever was wrong; a peer that catches a cheat earns half the slash |
 | Evolution | `CommitHiddenTests`, `SubmitLineage`, `RevealHiddenTests`, `AttestChampion`, `AttestEvolution` | Quorum commit to hidden tests; miners submit seed extensions with a deposit; reveal; computors attest the champion's and every submission's score on the same tests; at epoch end the best verified submission that beats the champion is grafted on |
 | Governance | `SetShareholderProposal` | Yes/no votes to activate or retire a model, open or close a lineage (bound to one model), or change minimum ask, minimum fee, split, bond, check rate and slash size |
@@ -277,7 +277,7 @@ A QGraft miner is a program anyone can run. It uses the QGraft contract like any
 Each epoch the miner client:
 
 1. **Syncs the champion.** Reads the lineage with `GetLineage` (through a Bob node's JSON-RPC or the operator's own Lite node), downloads the base weights by hash from mirrors, and rebuilds the champion locally by replaying the seeds. Every miner gets exactly the same model.
-2. **Fetches the practice set**, published by hash and pinned with ContentRead.
+2. **Fetches the practice set**, published by hash and pinned with [ContentRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/content-read.md).
 3. **Searches** on all CPU cores: generate a seed, apply its trit flips, score the mutant on the practice set with the integer engine, keep it if it improves.
 4. **Submits** up to 32 winning seeds and the claimed score as a signed `SubmitLineage` transaction with the deposit.
 5. **Earns royalties** every epoch its seeds stay in the champion.
@@ -448,7 +448,7 @@ The Guardians pilot launches with Host and Prep, the two easiest to verify; the 
 Prep-mode nodes turn open Hugging Face datasets into verified training shards; GPU trainers then train on those shards. Every step is pinned by hash, so anyone can rebuild the training set and check it.
 
 1. **Tokenizer.** Train the project's tokenizer once on a sample of the chosen datasets, and publish it by hash.
-2. **Data manifest.** List each dataset (for example FineWeb-Edu and a licence-filtered code set) pinned to an exact Hub revision, with every file and its SHA-256, which the Hub already records. Publish the manifest and pin it with ContentRead.
+2. **Data manifest.** List each dataset (for example FineWeb-Edu and a licence-filtered code set) pinned to an exact Hub revision, with every file and its SHA-256, which the Hub already records. Publish the manifest and pin it with [ContentRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/content-read.md).
 3. **Jobs.** Split the files into Prep jobs: dataset, revision, file and row range.
 4. **Prep.** A node downloads its file at the pinned revision, checks the file hash, runs the deterministic pipeline (normalise, filter, deduplicate, tokenize), publishes the shard (IPFS or mirrors) and reports its hash. A sample of jobs is re-run by other nodes.
 5. **Shard manifest.** The ordered list of verified shard hashes is the training set, published so anyone can reproduce it.
@@ -462,8 +462,8 @@ The model is built in the open, from open data, and the people who build it shar
 
 - **Open data only.** Pretraining uses permissively licensed public datasets: educational web text (such as FineWeb-Edu), licence-filtered code (such as The Stack v2), maths and reference text. Instruction tuning uses open instruction sets, never data generated by commercial models whose terms forbid it. The exact dataset list and versions are published with the weights.
 - **A Qubic dataset.** Curators assemble Qubic docs, core code, QPI contracts and oracle interfaces, plus Qubic contract tasks with unit tests. It is small next to pretraining data but it makes the model Qubic's own, and it feeds the hidden tests the evolution loop uses.
-- **Data bounties.** Each contribution is a dataset manifest (sources, licences, hashes), checked for licence compliance and duplicates and pinned with ContentRead. Accepted datasets earn a bounty.
-- **Milestone-funded training.** A Computor Controlled Fund proposal funds training in milestones: training code, the 125M checkpoint, determinism results, the 500M checkpoint. Each milestone is a published file hash, so a milestone escrow contract can release funds when ContentRead confirms the deliverable.
+- **Data bounties.** Each contribution is a dataset manifest (sources, licences, hashes), checked for licence compliance and duplicates and pinned with [ContentRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/content-read.md). Accepted datasets earn a bounty.
+- **Milestone-funded training.** A Computor Controlled Fund proposal funds training in milestones: training code, the 125M checkpoint, determinism results, the 500M checkpoint. Each milestone is a published file hash, so a milestone escrow contract can release funds when [ContentRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/content-read.md) confirms the deliverable.
 - **Base-model royalties.** A small share of the evolver royalty pool goes to the curators and trainers of the active base model, so building the foundation pays over time, not once.
 - **Reproducible by anyone.** Code, data list, training settings and final weight hash are all public, so anyone can retrain the model and check the result.
 
@@ -503,7 +503,7 @@ Training needs GPUs, and most node operators don't have them. A GPU rental marke
 | `Dispute` | Renter flags a problem with a deposit; challenge evidence decides it |
 | `EndRental` | Close early: unused hours refunded, provider paid for hours served |
 
-Prices can be quoted in USD or GBP for convenience using the Price oracle and the FX rates from HttpRead, while payment stays in QU.
+Prices can be quoted in USD or GBP for convenience using the Price oracle and the FX rates from [HttpRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/http-read.md), while payment stays in QU.
 
 ### How it connects to QGraft
 
