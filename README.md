@@ -495,6 +495,8 @@ The guiding rule from other decentralised compute networks: pay for verified use
 
 ## GPU rental market (idea)
 
+This is now its own project: **[QRig](https://github.com/0racl-lab/qrig)**, a separate Qubic contract with a working reference for its proof-of-service challenge. The summary below is the original idea; QRig's README has the full design.
+
 Training needs GPUs, and most node operators don't have them. A GPU rental market on Qubic would let anyone with GPUs rent them out for QU, with escrow, bonds and on-chain settlement. QGraft's training work would be its first customer, but any renter could use it.
 
 ### How it would work
