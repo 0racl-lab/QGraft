@@ -1,7 +1,7 @@
 using namespace QPI;
 
 // ============================================================================================
-// QGraft: verifiable AI inference marketplace (contract sketch, v5)
+// QGraft: verifiable AI inference marketplace (contract sketch, v6)
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) 2026 0racl-lab
 //
@@ -11,14 +11,21 @@ using namespace QPI;
 //   - OI::ContentRead  (read a file by SHA-256: size / byte range / JSON field, max 64 MiB)
 //   - OI::HttpRead     (one value from an approved web API, pinned to a timestamp)
 // Both start switched OFF and are turned on by shareholder vote (variables 17 and 18) once the
-// oracles are live. Until then computors attest model availability (AttestShards) and users put
+// oracles are live. Until then computors check model availability (ReportShard) and users put
 // any outside data into the prompt. If qubic/core doesn't define these OI types at deployment
 // time, remove the code marked "optional oracle" plus NotifyContentRead / NotifyHttpRead and
 // their registrations; nothing else depends on them.
 //
+// v6 CHANGES
+//   Sampled shard checks: instead of every computor downloading a whole model to vote, each
+//   computor is assigned one shard per epoch (GetShardAssignment) and reports it (ReportShard).
+//   END_EPOCH tallies the reports: a VERIFYING model becomes a CANDIDATE when every shard is
+//   confirmed; an ACTIVE model with a missing shard gets a failed check. At most 64 MiB per
+//   computor per epoch, and the reports count as paid attestations.
+//
 // v5 CHANGES
 //   Oracles optional: ContentRead and HttpRead are off by default and switched on by vote.
-//   AttestShards: computors confirm every shard downloads and matches (model activation and
+//   AttestShards (replaced by sampled ReportShard in v6): computors confirm shards (model activation and
 //   per-epoch re-checks) while ContentRead is off.
 //
 // v4 CHANGES (found by the stepped simulation, github.com/0racl-lab/qgraft-sim)
@@ -495,6 +502,10 @@ public:
         sint64 proposalFee;
         bit contentReadEnabled;                     // off until the ContentRead oracle is live (vote 17)
         bit httpReadEnabled;                        // off until the HttpRead oracle is live (vote 18)
+        // sampled shard reports this epoch (used while ContentRead is off): index = modelId * 32 + shard
+        Array<uint16, 512> shardOk;
+        Array<uint16, 512> shardMissing;
+        Array<uint64, 16> shardReported;            // bitmap over 676 computors: reported this epoch
 
         sint64 verifierPool;
         sint64 dividendPool;
@@ -1017,7 +1028,7 @@ public:
         state.mut().modelCount++;
         state.mut().heldDeposits += locals.m.deposit;
 
-        // Without ContentRead, the model waits in VERIFYING for computors to attest (AttestShards).
+        // Without ContentRead, the model waits in VERIFYING until computors' sampled shard reports confirm it.
         for (locals.i = 0; state.get().contentReadEnabled && locals.i < input.shardCount; locals.i++)
         {
             setMemory(locals.q, 0);
@@ -2519,15 +2530,69 @@ public:
 
     // ------------------------------------------------------------------------ model availability without ContentRead
 
-    // Computors download every shard of a model and check each SHA-256 and size (<= 64 MiB)
-    // off-chain, then attest: available = 1 if all match. Votes are keyed by model and epoch, so
-    // availability can be re-checked any epoch. A VERIFYING model becomes a CANDIDATE when 451
-    // agree it is available; an ACTIVE model that 451 find unavailable gets a failed check,
-    // exactly like a ContentRead miss. Used only while ContentRead is switched off.
-    struct AttestShards_input { uint64 modelId; uint32 computorIndex; bit available; };
-    struct AttestShards_output { uint32 returnCode; bit decided; };
-    struct AttestShards_locals { IsComputor_input isIn; IsComputor_output isOut; CastVote_input voteIn; CastVote_output voteOut; Model m; };
-    PUBLIC_PROCEDURE_WITH_LOCALS(AttestShards)
+    // Sampled shard checks. Each epoch every computor is assigned ONE shard of one model that is
+    // VERIFYING or ACTIVE: the shards of those models are numbered in model order, and computor c
+    // gets shard (c + offset) mod total, with an offset that changes every epoch. So each computor
+    // downloads at most 64 MiB per epoch, every shard is covered by about 676 / total computors,
+    // and over time each computor checks different shards. END_EPOCH tallies the reports.
+    struct ShardAssignment_input { uint32 computorIndex; };
+    struct ShardAssignment_output { bit ok; uint64 modelId; uint64 shard; id sha256; uint64 total; };
+    struct ShardAssignment_locals { SampleEntropy e; id h; uint64 i; uint64 target; Model m; };
+    PRIVATE_FUNCTION_WITH_LOCALS(ShardAssignment)
+    {
+        for (locals.i = 0; locals.i < state.get().modelCount; locals.i++)
+        {
+            locals.m = state.get().models.get(locals.i);
+            if (locals.m.status == QGRAFT_MODEL_VERIFYING || locals.m.status == QGRAFT_MODEL_ACTIVE)
+            {
+                output.total += locals.m.shardCount;
+            }
+        }
+        if (output.total == 0 || input.computorIndex >= QGRAFT_COMPUTORS)
+        {
+            return;
+        }
+        setMemory(locals.e, 0);
+        locals.e.a = qpi.epoch();
+        locals.e.b = 0x5A4D5A4DULL;
+        locals.h = qpi.K12(locals.e);
+        locals.target = mod<uint64>(locals.h.u64._0 + input.computorIndex, output.total);
+        for (locals.i = 0; locals.i < state.get().modelCount; locals.i++)
+        {
+            locals.m = state.get().models.get(locals.i);
+            if (locals.m.status != QGRAFT_MODEL_VERIFYING && locals.m.status != QGRAFT_MODEL_ACTIVE)
+            {
+                continue;
+            }
+            if (locals.target < locals.m.shardCount)
+            {
+                output.ok = true;
+                output.modelId = locals.i;
+                output.shard = locals.target;
+                output.sha256 = locals.m.shardSha256.get(locals.target);
+                return;
+            }
+            locals.target -= locals.m.shardCount;
+        }
+    }
+
+    // What a computor's checker tool asks first: which shard is mine this epoch?
+    typedef ShardAssignment_input GetShardAssignment_input;
+    typedef ShardAssignment_output GetShardAssignment_output;
+    struct GetShardAssignment_locals { ShardAssignment_input aIn; };
+    PUBLIC_FUNCTION_WITH_LOCALS(GetShardAssignment)
+    {
+        locals.aIn.computorIndex = input.computorIndex;
+        CALL(ShardAssignment, locals.aIn, output);
+    }
+
+    // A computor reports whether its assigned shard downloaded and matched its SHA-256 (and is
+    // <= 64 MiB). One report per computor per epoch. Counts as an attestation for verifier pay.
+    struct ReportShard_input { uint32 computorIndex; bit available; };
+    struct ReportShard_output { uint32 returnCode; uint64 modelId; uint64 shard; };
+    struct ReportShard_locals { IsComputor_input isIn; IsComputor_output isOut; ShardAssignment_input aIn;
+                                ShardAssignment_output aOut; uint64 word; uint64 bitMask; uint64 k; };
+    PUBLIC_PROCEDURE_WITH_LOCALS(ReportShard)
     {
         if (qpi.invocationReward() > 0)
         {
@@ -2541,43 +2606,39 @@ public:
             output.returnCode = QGRAFT_ERR_NOT_COMPUTOR;
             return;
         }
-        if (state.get().contentReadEnabled || input.modelId >= state.get().modelCount)
+        if (state.get().contentReadEnabled)
         {
             output.returnCode = QGRAFT_ERR_WRONG_STATE;
             return;
         }
-        locals.m = state.get().models.get(input.modelId);
-        if (locals.m.status != QGRAFT_MODEL_VERIFYING && locals.m.status != QGRAFT_MODEL_ACTIVE)
+        locals.word = div<uint64>(input.computorIndex, 64ULL);
+        locals.bitMask = 1ULL << mod<uint64>(input.computorIndex, 64ULL);
+        if (state.get().shardReported.get(locals.word) & locals.bitMask)
+        {
+            output.returnCode = QGRAFT_ERR_ALREADY_VOTED;
+            return;
+        }
+        locals.aIn.computorIndex = input.computorIndex;
+        CALL(ShardAssignment, locals.aIn, locals.aOut);
+        if (!locals.aOut.ok)
         {
             output.returnCode = QGRAFT_ERR_WRONG_STATE;
             return;
         }
-        locals.voteIn.kind = QGRAFT_VOTE_SHARDS;
-        locals.voteIn.subjectId = (uint64)qpi.epoch() * 65536ULL + input.modelId;
-        locals.voteIn.computorIndex = input.computorIndex;
-        locals.voteIn.value = locals.m.specHash;
-        locals.voteIn.payload = input.available ? 1 : 0;
-        CALL(CastVote, locals.voteIn, locals.voteOut);
-        output.returnCode = locals.voteOut.returnCode;
-        if (!locals.voteOut.decidedNow)
+        locals.k = locals.aOut.modelId * 32 + locals.aOut.shard;
+        if (input.available)
         {
-            return;
+            state.mut().shardOk.set(locals.k, state.get().shardOk.get(locals.k) + 1);
         }
-        output.decided = true;
-        if (locals.voteOut.payload == 1)
+        else
         {
-            locals.m.shardsVerified = (locals.m.shardCount >= 64) ? 0xFFFFFFFFFFFFFFFFULL : ((1ULL << locals.m.shardCount) - 1);
-            locals.m.failedChecks = 0;
-            if (locals.m.status == QGRAFT_MODEL_VERIFYING)
-            {
-                locals.m.status = QGRAFT_MODEL_CANDIDATE;
-            }
+            state.mut().shardMissing.set(locals.k, state.get().shardMissing.get(locals.k) + 1);
         }
-        else if (locals.m.status == QGRAFT_MODEL_ACTIVE && locals.m.failedChecks < 255)
-        {
-            locals.m.failedChecks++;
-        }
-        state.mut().models.set(input.modelId, locals.m);
+        state.mut().shardReported.set(locals.word, state.get().shardReported.get(locals.word) | locals.bitMask);
+        state.mut().attestCount.set(input.computorIndex, state.get().attestCount.get(input.computorIndex) + 1);
+        state.mut().totalAttests++;
+        output.modelId = locals.aOut.modelId;
+        output.shard = locals.aOut.shard;
     }
 
     // ------------------------------------------------------------------------ recovery paths
@@ -2795,7 +2856,7 @@ public:
     };
     BEGIN_EPOCH_WITH_LOCALS()
     {
-        // without ContentRead, availability is re-checked by computor votes (AttestShards) instead
+        // without ContentRead, availability is re-checked by computors' sampled shard reports instead
         if (state.get().activeModels == 0 || !state.get().contentReadEnabled)
         {
             return;
@@ -2864,9 +2925,88 @@ public:
         sint64 perAttest;
         sint64 perShare;
         uint32 c;
+        uint64 shardTotal;
+        uint64 need;
+        uint64 k;
+        uint32 okCount;
+        uint32 missCount;
+        bit allOk;
+        bit anyMissing;
     };
     END_EPOCH_WITH_LOCALS()
     {
+        // 0. tally this epoch's sampled shard reports (only while ContentRead is off). A shard counts
+        //    as missing when more of its computors report it missing than available (at least 2); a
+        //    shard counts as confirmed when at least `need` computors found it (3, or fewer if there
+        //    are so many shards that each gets fewer checkers).
+        if (!state.get().contentReadEnabled)
+        {
+            locals.shardTotal = 0;
+            for (locals.i = 0; locals.i < state.get().modelCount; locals.i++)
+            {
+                locals.m = state.get().models.get(locals.i);
+                if (locals.m.status == QGRAFT_MODEL_VERIFYING || locals.m.status == QGRAFT_MODEL_ACTIVE)
+                {
+                    locals.shardTotal += locals.m.shardCount;
+                }
+            }
+            locals.need = 3;
+            if (locals.shardTotal > 0 && div<uint64>(QGRAFT_COMPUTORS, locals.shardTotal) < locals.need)
+            {
+                locals.need = div<uint64>(QGRAFT_COMPUTORS, locals.shardTotal);
+            }
+            if (locals.need == 0)
+            {
+                locals.need = 1;
+            }
+            for (locals.i = 0; locals.i < state.get().modelCount; locals.i++)
+            {
+                locals.m = state.get().models.get(locals.i);
+                if (locals.m.status != QGRAFT_MODEL_VERIFYING && locals.m.status != QGRAFT_MODEL_ACTIVE)
+                {
+                    continue;
+                }
+                locals.allOk = true;
+                locals.anyMissing = false;
+                for (locals.j = 0; locals.j < locals.m.shardCount; locals.j++)
+                {
+                    locals.okCount = state.get().shardOk.get(locals.i * 32 + locals.j);
+                    locals.missCount = state.get().shardMissing.get(locals.i * 32 + locals.j);
+                    if (locals.missCount > locals.okCount && locals.missCount >= 2)
+                    {
+                        locals.anyMissing = true;
+                    }
+                    if (locals.okCount < locals.need)
+                    {
+                        locals.allOk = false;
+                    }
+                }
+                if (locals.m.status == QGRAFT_MODEL_VERIFYING && locals.allOk && !locals.anyMissing)
+                {
+                    locals.m.status = QGRAFT_MODEL_CANDIDATE;
+                    locals.m.shardsVerified = (locals.m.shardCount >= 64) ? 0xFFFFFFFFFFFFFFFFULL : ((1ULL << locals.m.shardCount) - 1);
+                }
+                else if (locals.m.status == QGRAFT_MODEL_ACTIVE && locals.anyMissing && locals.m.failedChecks < 255)
+                {
+                    locals.m.failedChecks++;
+                }
+                else if (locals.m.status == QGRAFT_MODEL_ACTIVE && locals.allOk && !locals.anyMissing)
+                {
+                    locals.m.failedChecks = 0;
+                }
+                state.mut().models.set(locals.i, locals.m);
+            }
+            for (locals.k = 0; locals.k < 512; locals.k++)
+            {
+                state.mut().shardOk.set(locals.k, 0);
+                state.mut().shardMissing.set(locals.k, 0);
+            }
+            for (locals.k = 0; locals.k < 16; locals.k++)
+            {
+                state.mut().shardReported.set(locals.k, 0);
+            }
+        }
+
         // 1. accepted shareholder proposals
         locals.proposalIndex = -1;
         while ((locals.proposalIndex = qpi(state.get().proposals).nextProposalIndex(locals.proposalIndex, qpi.epoch())) >= 0)
@@ -3114,6 +3254,7 @@ public:
         REGISTER_USER_FUNCTION(GetSample, 8);
         REGISTER_USER_FUNCTION(GetCheck, 9);
         REGISTER_USER_FUNCTION(GetOperator, 10);
+        REGISTER_USER_FUNCTION(GetShardAssignment, 11);
 
         REGISTER_USER_PROCEDURE(ProposeModel, 1);
         REGISTER_USER_PROCEDURE(RegisterNode, 2);
@@ -3139,7 +3280,7 @@ public:
         REGISTER_USER_PROCEDURE(RegisterOperator, 22);
         REGISTER_USER_PROCEDURE(ReassignPeer, 23);
         REGISTER_USER_PROCEDURE(WithdrawProposal, 24);
-        REGISTER_USER_PROCEDURE(AttestShards, 25);
+        REGISTER_USER_PROCEDURE(ReportShard, 25);
 
         REGISTER_USER_PROCEDURE_NOTIFICATION(NotifyContentRead);
         REGISTER_USER_PROCEDURE_NOTIFICATION(NotifyHttpRead);
