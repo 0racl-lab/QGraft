@@ -1,7 +1,7 @@
 using namespace QPI;
 
 // ============================================================================================
-// QGraft: verifiable AI inference marketplace (contract sketch, v2: multi-model)
+// QGraft: verifiable AI inference marketplace (contract sketch, v4)
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) 2026 0racl-lab
 //
@@ -10,6 +10,23 @@ using namespace QPI;
 // 0racl-lab/qubic-oracle-designs, and assumes these oracle interfaces are live:
 //   - OI::ContentRead  (read a file by SHA-256: size / byte range / JSON field, max 64 MiB)
 //   - OI::HttpRead     (one value from an approved web API, pinned to a timestamp)
+//
+// v4 CHANGES (found by the stepped simulation, github.com/0racl-lab/qgraft-sim)
+//   F1  BEGIN_EPOCH's ContentRead re-check is paid from the dividend/verifier pools, never from
+//       escrow or bonds; skipped if the pools can't cover it
+//   F2  a node is suspended only below half of minBond, not by its first small penalty
+//   F3  a lying peer's slash has the same floor as a wrong server's
+//   F4  CastVote replaces the weakest candidate when all 4 slots are full, so junk votes
+//       raced in first can't lock honest votes out
+//   F5  OpenSession takes excludeNode (e.g. the node a user just failed over from)
+//   F6  a suspended node can exit and recover the rest of its bond
+//   F7  AttestEvolution votes are keyed by epoch + submissionId (ids restart each epoch)
+//   F9  WithdrawProposal returns the deposit of a model that never went live
+//   F10 ExitNode returns the bond to the operator that paid it, not to the node's hot key
+//   R1  default maxSessions per node lowered from 16 to 6
+//   R3  ReassignPeer: a silent peer pays minFee and one more peer is tried before computors
+//   Open: F8 (computors earn <1 QU per attestation at current fee levels) is an economics
+//   question, not a code fix.
 //
 // WHAT LIVES HERE (on-chain)              WHAT DOES NOT (off-chain)
 //   approved models (shard hashes, spec)    model weights (fetched by hash, ContentRead-checked)
@@ -53,9 +70,10 @@ using namespace QPI;
 //
 // CHECKING
 //   - A random sample of answers is re-run. First by a PEER: another node hosting the same
-//     model, picked at random. Agreement settles it and pays the peer. A mismatch (or a silent
-//     peer) goes to a computor quorum of 451, which slashes whoever was wrong. A peer that
-//     catches a cheat earns half of the slash.
+//     model, picked at random. Agreement settles it and pays the peer. A mismatch goes to a
+//     computor quorum of 451, which slashes whoever was wrong. A silent peer pays minFee and is
+//     replaced once (ReassignPeer) before computors step in. A peer that catches a cheat earns
+//     half of the slash.
 //   - The committed output covers the answer AND its token count, so billing is checked too.
 //
 // EVOLUTION (per lineage, per epoch)
@@ -100,7 +118,7 @@ constexpr uint64 QGRAFT_MAX_CHECKS = 4096;           // ring
 constexpr uint64 QGRAFT_MAX_SAMPLES = 4096;          // ring
 constexpr uint64 QGRAFT_MAX_SAMPLES_PER_BATCH = 4;
 constexpr uint32 QGRAFT_MERKLE_DEPTH = 24;           // up to 16.7M receipts per session
-constexpr uint32 QGRAFT_DEFAULT_MAX_SESSIONS_PER_NODE = 16;
+constexpr uint32 QGRAFT_DEFAULT_MAX_SESSIONS_PER_NODE = 6;     // ~1.5x a 4-slot CPU node; set from a benchmark via SetCapacity
 constexpr uint64 QGRAFT_MAX_OPERATORS = 512;
 
 constexpr sint64 QGRAFT_MAX_CREATOR_BPS = 1000;          // creator royalty cap: 10%
@@ -358,6 +376,7 @@ public:
         uint64 receiptIndex;
         uint32 status;
         uint32 deadlineTick;
+        uint32 peerTries;                           // peers picked so far (a silent peer gets one replacement)
     };
 
     struct Submission
@@ -382,13 +401,14 @@ public:
         Array<id, QGRAFT_VOTE_CANDIDATES> values;
         Array<uint64, QGRAFT_VOTE_CANDIDATES> payloads;
         Array<uint32, QGRAFT_VOTE_CANDIDATES> counts;
+        Array<uint32, QGRAFT_VOTE_CANDIDATES> firstSeen;   // voters so far when this candidate appeared
         Array<uint64, 16> voted;                    // bitmap over 676 computor indices
         uint64 kind;
         uint64 subjectId;
         uint8 decided;
         uint8 winner;
         uint16 epoch;
-        uint32 reserved;
+        uint32 voters;                              // computors that have voted on this subject
     };
 
     struct VoteSubject { uint64 kind; uint64 subjectId; };
@@ -551,14 +571,29 @@ public:
         {
             if (locals.empty < 0)
             {
-                state.mut().votes.set(locals.slot, locals.v);   // recorded, but can't win
-                output.returnCode = QGRAFT_OK;
-                return;
+                // All candidate slots are taken. Replace the weakest one (fewest votes, oldest first),
+                // so a few computors racing junk values in first can't lock honest votes out.
+                locals.found = 0;
+                for (locals.i = 1; locals.i < QGRAFT_VOTE_CANDIDATES; locals.i++)
+                {
+                    if (locals.v.counts.get(locals.i) < locals.v.counts.get(locals.found)
+                        || (locals.v.counts.get(locals.i) == locals.v.counts.get(locals.found)
+                            && locals.v.firstSeen.get(locals.i) < locals.v.firstSeen.get(locals.found)))
+                    {
+                        locals.found = locals.i;
+                    }
+                }
+                locals.v.counts.set(locals.found, 0);
             }
-            locals.found = locals.empty;
+            else
+            {
+                locals.found = locals.empty;
+            }
             locals.v.values.set(locals.found, input.value);
             locals.v.payloads.set(locals.found, input.payload);
+            locals.v.firstSeen.set(locals.found, locals.v.voters);
         }
+        locals.v.voters++;
         locals.v.counts.set(locals.found, locals.v.counts.get(locals.found) + 1);
         if (locals.v.counts.get(locals.found) >= QGRAFT_QUORUM)
         {
@@ -666,7 +701,8 @@ public:
         locals.n.checkBps = state.get().newNodeCheckBps;
         state.mut().heldBonds -= output.slashed;
         state.mut().totalSlashed += output.slashed;
-        if (locals.n.status == QGRAFT_NODE_ACTIVE && locals.n.bond < state.get().minBond)
+        // suspend only below half the minimum, so one small penalty doesn't take a node offline
+        if (locals.n.status == QGRAFT_NODE_ACTIVE && locals.n.bond < div<sint64>(state.get().minBond, 2LL))
         {
             // suspended nodes keep their asks but are skipped by PickNode; GetModelMarket
             // counts only active hosts, so Model.hostCount is a hint, not a source of truth
@@ -1182,6 +1218,8 @@ public:
     }
 
     // Start leaving. The bond is released only after every answer could still be checked.
+    // A suspended node may leave too. The bond always goes back to the OPERATOR that paid it,
+    // never to the node key (a hot key on the machine), so a stolen node key can't take it.
     struct ExitNode_input {};
     struct ExitNode_output { uint32 returnCode; sint64 released; };
     struct ExitNode_locals { Node n; uint64 idx; };
@@ -1197,17 +1235,20 @@ public:
             return;
         }
         locals.n = state.get().nodes.get(locals.idx - 1);
-        if (locals.n.status == QGRAFT_NODE_ACTIVE)
+        if (locals.n.status == QGRAFT_NODE_ACTIVE || locals.n.status == QGRAFT_NODE_SUSPENDED)
         {
+            if (locals.n.status == QGRAFT_NODE_ACTIVE)
+            {
+                state.mut().activeNodes--;
+            }
             locals.n.status = QGRAFT_NODE_EXITING;
             locals.n.exitTick = qpi.tick() + QGRAFT_ANSWER_DEADLINE_TICKS + QGRAFT_CHECK_WINDOW_TICKS;
-            state.mut().activeNodes--;
         }
         else if (locals.n.status == QGRAFT_NODE_EXITING && qpi.tick() >= locals.n.exitTick && locals.n.bond > 0
                  && locals.n.openSessions == 0)
         {
             output.released = locals.n.bond;
-            qpi.transfer(locals.n.owner, locals.n.bond);
+            qpi.transfer(state.get().operators.get(locals.n.operatorIndex).key, locals.n.bond);
             state.mut().heldBonds -= locals.n.bond;
             locals.n.bond = 0;
         }
@@ -1266,6 +1307,7 @@ public:
         {
             locals.c.status = QGRAFT_CHECK_PEER;
             locals.c.checkerIndex = locals.pickOut.nodeIndex;
+            locals.c.peerTries = 1;
             locals.c.deadlineTick = qpi.tick() + QGRAFT_PEER_WINDOW_TICKS;
             if (input.heldReward > 0)
             {
@@ -1624,7 +1666,8 @@ public:
     // answer the user signs a RECEIPT STATE: receipt count, cumulative tokens and a Merkle root
     // over all receipts so far. The host settles the latest signed state in batches.
     // invocationReward = budget (>= minFee, which is the session opening fee).
-    struct OpenSession_input { uint64 modelId; uint64 lineageId; sint64 maxPricePerKiloToken; uint32 durationTicks; };
+    // excludeNode: a node to skip, e.g. the one the user just failed over from (QGRAFT_NONE = none).
+    struct OpenSession_input { uint64 modelId; uint64 lineageId; sint64 maxPricePerKiloToken; uint32 durationTicks; uint64 excludeNode; };
     struct OpenSession_output { uint32 returnCode; uint64 sessionId; uint64 nodeIndex; sint64 ask; };
     struct OpenSession_locals
     {
@@ -1668,7 +1711,7 @@ public:
             // only hosts with a free session slot, at or below the user's price
             locals.pickIn.modelId = input.modelId;
             locals.pickIn.maxPrice = input.maxPricePerKiloToken;
-            locals.pickIn.exclude = QGRAFT_NONE;
+            locals.pickIn.exclude = input.excludeNode;
             locals.pickIn.excludeOperator = QGRAFT_NONE;
             locals.pickIn.salt = state.get().nextSessionId ^ 0x5E55ULL;
             locals.pickIn.needCapacity = true;
@@ -2140,8 +2183,16 @@ public:
         }
         if (locals.c.status == QGRAFT_CHECK_PEER && qpi.tick() > locals.c.deadlineTick)
         {
-            // the peer went silent: computors take over; its held reward goes to the pool
-            // TODO(review): penalise silent peers lightly so peer duty isn't ignored
+            // the peer went silent: it pays minFee, computors take over, its held reward goes to the pool
+            // (keepers should call ReassignPeer first, which tries one more peer before computors)
+            locals.sIn.nodeIndex = locals.c.checkerIndex;
+            locals.sIn.amount = state.get().minFee;
+            CALL(Slash, locals.sIn, locals.sOut);
+            if (locals.sOut.slashed > 0)
+            {
+                qpi.burn(locals.sOut.slashed);
+                state.mut().totalBurned += locals.sOut.slashed;
+            }
             state.mut().verifierPool += locals.c.checkReward;
             locals.c.checkReward = 0;
             locals.c.status = QGRAFT_CHECK_COMPUTORS;
@@ -2179,6 +2230,10 @@ public:
             {
                 locals.sIn.nodeIndex = locals.c.checkerIndex;
                 locals.sIn.amount = locals.c.charged * state.get().slashMultiple;
+                if (locals.sIn.amount < state.get().minFee * state.get().slashMultiple)
+                {
+                    locals.sIn.amount = state.get().minFee * state.get().slashMultiple;   // same floor as a wrong server
+                }
                 CALL(Slash, locals.sIn, locals.sOut);
                 if (locals.sOut.slashed > 0)
                 {
@@ -2407,7 +2462,8 @@ public:
             return;
         }
         locals.voteIn.kind = QGRAFT_VOTE_EVOLUTION;
-        locals.voteIn.subjectId = input.submissionId;
+        // submission ids restart at 0 every epoch, so the vote key must include the epoch
+        locals.voteIn.subjectId = (uint64)qpi.epoch() * 65536ULL + input.submissionId;
         locals.voteIn.computorIndex = input.computorIndex;
         locals.voteIn.value = input.outputsHash;
         locals.voteIn.payload = input.hiddenScore * 4 + (input.guardOk ? 2 : 0) + (input.claimOk ? 1 : 0);
@@ -2433,6 +2489,97 @@ public:
             locals.s.guardOk = (mod<uint64>(div<uint64>(locals.voteOut.payload, 2ULL), 2ULL) == 1) ? 1 : 0;
         }
         state.mut().submissions.set(input.submissionId, locals.s);
+    }
+
+    // ------------------------------------------------------------------------ recovery paths
+
+    // Anyone may call this once a peer has missed its window. The silent peer pays minFee and,
+    // the first time, another peer is picked (never the server's operator, never the silent
+    // node). Only if there is none, or the second peer is also silent, do computors decide.
+    struct ReassignPeer_input { uint64 checkId; };
+    struct ReassignPeer_output { uint32 returnCode; bit reassigned; };
+    struct ReassignPeer_locals { uint64 slot; Check c; Slash_input sIn; Slash_output sOut; PickNode_input pickIn; PickNode_output pickOut; };
+    PUBLIC_PROCEDURE_WITH_LOCALS(ReassignPeer)
+    {
+        if (qpi.invocationReward() > 0)
+        {
+            qpi.transfer(qpi.invocator(), qpi.invocationReward());
+        }
+        locals.slot = mod<uint64>(input.checkId, QGRAFT_MAX_CHECKS);
+        locals.c = state.get().checks.get(locals.slot);
+        if (locals.c.checkId != input.checkId || locals.c.status != QGRAFT_CHECK_PEER || qpi.tick() <= locals.c.deadlineTick)
+        {
+            output.returnCode = QGRAFT_ERR_WRONG_STATE;
+            return;
+        }
+        locals.sIn.nodeIndex = locals.c.checkerIndex;
+        locals.sIn.amount = state.get().minFee;
+        CALL(Slash, locals.sIn, locals.sOut);
+        if (locals.sOut.slashed > 0)
+        {
+            qpi.burn(locals.sOut.slashed);
+            state.mut().totalBurned += locals.sOut.slashed;
+        }
+        locals.pickOut.ok = false;
+        if (locals.c.peerTries < 2)
+        {
+            locals.pickIn.modelId = locals.c.modelId;
+            locals.pickIn.maxPrice = 0x7FFFFFFFFFFFFFFFLL;
+            locals.pickIn.exclude = locals.c.checkerIndex;
+            locals.pickIn.excludeOperator = state.get().nodes.get(locals.c.serverIndex).operatorIndex;
+            locals.pickIn.salt = locals.c.checkId ^ 0x5EED2ULL;
+            locals.pickIn.needCapacity = false;
+            locals.pickIn.applyShareCap = false;
+            CALL(PickNode, locals.pickIn, locals.pickOut);
+        }
+        if (locals.pickOut.ok)
+        {
+            locals.c.checkerIndex = locals.pickOut.nodeIndex;
+            locals.c.peerTries++;
+            locals.c.deadlineTick = qpi.tick() + QGRAFT_PEER_WINDOW_TICKS;
+            output.reassigned = true;
+        }
+        else
+        {
+            state.mut().verifierPool += locals.c.checkReward;
+            locals.c.checkReward = 0;
+            locals.c.status = QGRAFT_CHECK_COMPUTORS;
+            locals.c.deadlineTick = qpi.tick() + QGRAFT_CHECK_WINDOW_TICKS;
+        }
+        state.mut().checks.set(locals.slot, locals.c);
+    }
+
+    // A proposer recovers the deposit of a model that never went live (shards never confirmed,
+    // or never voted in) two epochs after proposing. The model is retired; oracle fees already
+    // destroyed are not refunded.
+    struct WithdrawProposal_input { uint64 modelId; };
+    struct WithdrawProposal_output { uint32 returnCode; sint64 refunded; };
+    struct WithdrawProposal_locals { Model m; };
+    PUBLIC_PROCEDURE_WITH_LOCALS(WithdrawProposal)
+    {
+        if (qpi.invocationReward() > 0)
+        {
+            qpi.transfer(qpi.invocator(), qpi.invocationReward());
+        }
+        if (input.modelId >= state.get().modelCount)
+        {
+            output.returnCode = QGRAFT_ERR_NOT_FOUND;
+            return;
+        }
+        locals.m = state.get().models.get(input.modelId);
+        if (locals.m.proposer != qpi.invocator()
+            || (locals.m.status != QGRAFT_MODEL_VERIFYING && locals.m.status != QGRAFT_MODEL_CANDIDATE)
+            || qpi.epoch() < locals.m.proposedEpoch + 2 || locals.m.deposit == 0)
+        {
+            output.returnCode = QGRAFT_ERR_WRONG_STATE;
+            return;
+        }
+        output.refunded = locals.m.deposit;
+        state.mut().heldDeposits -= locals.m.deposit;
+        qpi.transfer(locals.m.proposer, locals.m.deposit);
+        locals.m.deposit = 0;
+        locals.m.status = QGRAFT_MODEL_RETIRED;
+        state.mut().models.set(input.modelId, locals.m);
     }
 
     // ------------------------------------------------------------------------ shareholder proposals
@@ -2554,6 +2701,8 @@ public:
         uint64 shard;
         uint64 i;
         sint64 queryId;
+        sint64 fee;
+        sint64 fromDividends;
     };
     BEGIN_EPOCH_WITH_LOCALS()
     {
@@ -2587,7 +2736,16 @@ public:
         copyMemory(locals.q.sha256, locals.m.shardSha256.get(locals.shard));
         locals.q.maxFileSize = QGRAFT_SHARD_MAX_SIZE;
         locals.q.mode = OI::ContentRead::Mode::size;
-        // fee paid from the contract's balance (topped up from the dividend share by vote)
+        // The fee comes out of the dividend pool, then the verifier pool, never out of escrow or
+        // bonds. If the pools can't cover it, this epoch's re-check is skipped.
+        locals.fee = OI::ContentRead::getQueryFee(locals.q);
+        if (state.get().dividendPool + state.get().verifierPool < locals.fee)
+        {
+            return;
+        }
+        locals.fromDividends = (state.get().dividendPool >= locals.fee) ? locals.fee : state.get().dividendPool;
+        state.mut().dividendPool -= locals.fromDividends;
+        state.mut().verifierPool -= locals.fee - locals.fromDividends;
         locals.queryId = QUERY_ORACLE(OI::ContentRead, locals.q, NotifyContentRead, QGRAFT_ORACLE_TIMEOUT_MS);
         if (locals.queryId >= 0)
         {
@@ -2881,6 +3039,8 @@ public:
         REGISTER_USER_PROCEDURE(AttestChampion, 20);
         REGISTER_USER_PROCEDURE(AttestEvolution, 21);
         REGISTER_USER_PROCEDURE(RegisterOperator, 22);
+        REGISTER_USER_PROCEDURE(ReassignPeer, 23);
+        REGISTER_USER_PROCEDURE(WithdrawProposal, 24);
 
         REGISTER_USER_PROCEDURE_NOTIFICATION(NotifyContentRead);
         REGISTER_USER_PROCEDURE_NOTIFICATION(NotifyHttpRead);
