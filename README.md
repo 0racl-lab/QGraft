@@ -505,6 +505,8 @@ The guiding rule from other decentralised compute networks: pay for verified use
 
 This is now its own project: **[QRig](https://github.com/0racl-lab/qrig)**, a separate Qubic contract with a working reference for its proof-of-service challenge. The summary below is the original idea; QRig's README has the full design.
 
+QRig also sketches **job templates**: ready-made images, published by hash, for QGraft's own GPU work. *Train* (nanoGPT + TPA + flash-linear-attention + lm-evaluation-harness, all MIT, plus QGraft's ternary layer) runs architecture bake-offs; *Env-build* ([Skill2Env](https://github.com/NVlabs/Skill2Env)) turns Qubic coding skills into tested tasks for training the coder model; *Rollout / serve* (vLLM with [FlashSampling](https://github.com/FlashSampling/FlashSampling)) speeds up RL sampling. Outputs come back by hash for Evaluate nodes to check. See [QRig's job templates](https://github.com/0racl-lab/qrig#job-templates).
+
 Training needs GPUs, and most node operators don't have them. A GPU rental market on Qubic would let anyone with GPUs rent them out for QU, with escrow, bonds and on-chain settlement. QGraft's training work would be its first customer, but any renter could use it.
 
 ### How it would work
