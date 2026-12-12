@@ -136,6 +136,8 @@ One request runs in seven steps. The answer is usable at step 5; checking happen
 
 Queries are routed so the network never carries chat traffic. The chain sees money and proofs; prompts and answers go directly between the user and the node serving them.
 
+All of this can be tried on a laptop with **[qgraft-sim](https://github.com/0racl-lab/qgraft-sim)**. It is a stepped simulation of the whole design, built on a Python copy of the contract, and it runs up to 600 nodes, with failover, cheaters and live HTTP nodes. It reports throughput, latency and on-chain load, and it has already found issues in the contract sketch that are listed there with proposed fixes.
+
 ### Two layers
 
 | Layer | What travels on it | Where | Speed |
@@ -546,7 +548,7 @@ Phase 1 is next: pin down the integer-only spec and train a small home-grown mod
 
 | Phase | What | Gate to the next phase |
 |---|---|---|
-| 0 · Prototype | This repo: ternary model, seed lineages, commit-reveal tests, quorum verification; cheating miner and faulty computor caught | Met: protocol loop works end to end |
+| 0 · Prototype | This repo: ternary model, seed lineages, commit-reveal tests, quorum verification; cheating miner and faulty computor caught. The full market is simulated step by step in [qgraft-sim](https://github.com/0racl-lab/qgraft-sim) | Met: protocol loop works end to end |
 | 1 · Spec + first model | Integer-only reference kernels, tokenizer and decoding spec, conformance tests; train the 125M Qubic ternary model. Cross-machine determinism is being tested through the [Network Guardians pilot](guardians-pilot/README.md) | Bit-identical outputs across 3 CPU types and every runtime the network uses: Linux and Docker for Lite-node sidecars, and a bare-metal UEFI build if computors re-check inside Core |
 | 2 · Testnet market | Contract and node software on testnet: escrow, assignment, spot-checks, slashing, Oracle Machine snapshots; red-team cheating attempts | Every planted cheat caught; zero determinism faults |
 | 3 · Mainnet v1 | Deploy the contract via IPO; CCF-funded 500M model; narrow public tasks (contract agents, code checks); fees and bonds set by vote | Computor vote (451 of 676) on base model and parameters |
