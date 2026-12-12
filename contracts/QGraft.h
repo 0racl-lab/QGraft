@@ -1,15 +1,25 @@
 using namespace QPI;
 
 // ============================================================================================
-// QGraft: verifiable AI inference marketplace (contract sketch, v4)
+// QGraft: verifiable AI inference marketplace (contract sketch, v5)
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) 2026 0racl-lab
 //
 // STATUS: design sketch. Not compiled against qubic/core, not reviewed, not deployed.
 // It follows the conventions of qubic/core contracts and of FeedRegistry.h in
-// 0racl-lab/qubic-oracle-designs, and assumes these oracle interfaces are live:
+// 0racl-lab/qubic-oracle-designs. Two PROPOSED oracle interfaces are optional upgrades:
 //   - OI::ContentRead  (read a file by SHA-256: size / byte range / JSON field, max 64 MiB)
 //   - OI::HttpRead     (one value from an approved web API, pinned to a timestamp)
+// Both start switched OFF and are turned on by shareholder vote (variables 17 and 18) once the
+// oracles are live. Until then computors attest model availability (AttestShards) and users put
+// any outside data into the prompt. If qubic/core doesn't define these OI types at deployment
+// time, remove the code marked "optional oracle" plus NotifyContentRead / NotifyHttpRead and
+// their registrations; nothing else depends on them.
+//
+// v5 CHANGES
+//   Oracles optional: ContentRead and HttpRead are off by default and switched on by vote.
+//   AttestShards: computors confirm every shard downloads and matches (model activation and
+//   per-epoch re-checks) while ContentRead is off.
 //
 // v4 CHANGES (found by the stepped simulation, github.com/0racl-lab/qgraft-sim)
 //   F1  BEGIN_EPOCH's ContentRead re-check is paid from the dividend/verifier pools, never from
@@ -157,6 +167,8 @@ constexpr uint64 QGRAFT_VAR_SLASH_MULTIPLE = 13;
 constexpr uint64 QGRAFT_VAR_PEER_CHECK_FEE = 14;
 constexpr uint64 QGRAFT_VAR_MAX_OPERATOR_SHARE_BPS = 15;
 constexpr uint64 QGRAFT_VAR_OPERATOR_BOND = 16;
+constexpr uint64 QGRAFT_VAR_CONTENTREAD = 17;      // value 1 = use the ContentRead oracle, 0 = computor votes
+constexpr uint64 QGRAFT_VAR_HTTPREAD = 18;         // value 1 = allow HttpRead snapshots on requests
 
 // licences accepted for commercial hosting
 constexpr uint8 QGRAFT_LICENCE_MIT = 1;
@@ -201,6 +213,7 @@ constexpr uint64 QGRAFT_VOTE_CHECK = 1;
 constexpr uint64 QGRAFT_VOTE_TEST_COMMIT = 2;
 constexpr uint64 QGRAFT_VOTE_EVOLUTION = 3;
 constexpr uint64 QGRAFT_VOTE_CHAMPION = 4;
+constexpr uint64 QGRAFT_VOTE_SHARDS = 5;            // computors: "every shard downloads and matches its hash"
 
 // return codes
 constexpr uint32 QGRAFT_OK = 0;
@@ -480,6 +493,8 @@ public:
         sint64 operatorBond;
         sint64 maxOperatorShareBps;
         sint64 proposalFee;
+        bit contentReadEnabled;                     // off until the ContentRead oracle is live (vote 17)
+        bit httpReadEnabled;                        // off until the HttpRead oracle is live (vote 18)
 
         sint64 verifierPool;
         sint64 dividendPool;
@@ -962,10 +977,15 @@ public:
         }
         else
         {
-            setMemory(locals.q, 0);
-            locals.q.maxFileSize = QGRAFT_SHARD_MAX_SIZE;
-            locals.q.mode = OI::ContentRead::Mode::size;
-            locals.oracleFees = OI::ContentRead::getQueryFee(locals.q) * (sint64)input.shardCount;
+            // --- optional oracle: ContentRead (only when shareholders have switched it on) ---
+            locals.oracleFees = 0;
+            if (state.get().contentReadEnabled)
+            {
+                setMemory(locals.q, 0);
+                locals.q.maxFileSize = QGRAFT_SHARD_MAX_SIZE;
+                locals.q.mode = OI::ContentRead::Mode::size;
+                locals.oracleFees = OI::ContentRead::getQueryFee(locals.q) * (sint64)input.shardCount;
+            }
             if (qpi.invocationReward() < state.get().modelDeposit + locals.oracleFees)
             {
                 output.returnCode = QGRAFT_ERR_PAYMENT;
@@ -997,7 +1017,8 @@ public:
         state.mut().modelCount++;
         state.mut().heldDeposits += locals.m.deposit;
 
-        for (locals.i = 0; locals.i < input.shardCount; locals.i++)
+        // Without ContentRead, the model waits in VERIFYING for computors to attest (AttestShards).
+        for (locals.i = 0; state.get().contentReadEnabled && locals.i < input.shardCount; locals.i++)
         {
             setMemory(locals.q, 0);
             copyMemory(locals.q.sha256, input.shardSha256.get(locals.i));
@@ -1378,7 +1399,12 @@ public:
             {
                 locals.escrow = state.get().minFee;
             }
-            locals.oracleFee = input.useOracle ? OI::HttpRead::getQueryFee(input.oracleQuery) : 0;
+            // --- optional oracle: HttpRead. Without it, users put outside data in the prompt itself ---
+            if (input.useOracle && !state.get().httpReadEnabled)
+            {
+                output.returnCode = QGRAFT_ERR_ORACLE_REFUSED;
+            }
+            locals.oracleFee = (input.useOracle && state.get().httpReadEnabled) ? OI::HttpRead::getQueryFee(input.oracleQuery) : 0;
             if (qpi.invocationReward() < locals.escrow + locals.oracleFee)
             {
                 output.returnCode = QGRAFT_ERR_PAYMENT;
@@ -2491,6 +2517,69 @@ public:
         state.mut().submissions.set(input.submissionId, locals.s);
     }
 
+    // ------------------------------------------------------------------------ model availability without ContentRead
+
+    // Computors download every shard of a model and check each SHA-256 and size (<= 64 MiB)
+    // off-chain, then attest: available = 1 if all match. Votes are keyed by model and epoch, so
+    // availability can be re-checked any epoch. A VERIFYING model becomes a CANDIDATE when 451
+    // agree it is available; an ACTIVE model that 451 find unavailable gets a failed check,
+    // exactly like a ContentRead miss. Used only while ContentRead is switched off.
+    struct AttestShards_input { uint64 modelId; uint32 computorIndex; bit available; };
+    struct AttestShards_output { uint32 returnCode; bit decided; };
+    struct AttestShards_locals { IsComputor_input isIn; IsComputor_output isOut; CastVote_input voteIn; CastVote_output voteOut; Model m; };
+    PUBLIC_PROCEDURE_WITH_LOCALS(AttestShards)
+    {
+        if (qpi.invocationReward() > 0)
+        {
+            qpi.transfer(qpi.invocator(), qpi.invocationReward());
+        }
+        locals.isIn.computorIndex = input.computorIndex;
+        locals.isIn.who = qpi.invocator();
+        CALL(IsComputor, locals.isIn, locals.isOut);
+        if (!locals.isOut.ok)
+        {
+            output.returnCode = QGRAFT_ERR_NOT_COMPUTOR;
+            return;
+        }
+        if (state.get().contentReadEnabled || input.modelId >= state.get().modelCount)
+        {
+            output.returnCode = QGRAFT_ERR_WRONG_STATE;
+            return;
+        }
+        locals.m = state.get().models.get(input.modelId);
+        if (locals.m.status != QGRAFT_MODEL_VERIFYING && locals.m.status != QGRAFT_MODEL_ACTIVE)
+        {
+            output.returnCode = QGRAFT_ERR_WRONG_STATE;
+            return;
+        }
+        locals.voteIn.kind = QGRAFT_VOTE_SHARDS;
+        locals.voteIn.subjectId = (uint64)qpi.epoch() * 65536ULL + input.modelId;
+        locals.voteIn.computorIndex = input.computorIndex;
+        locals.voteIn.value = locals.m.specHash;
+        locals.voteIn.payload = input.available ? 1 : 0;
+        CALL(CastVote, locals.voteIn, locals.voteOut);
+        output.returnCode = locals.voteOut.returnCode;
+        if (!locals.voteOut.decidedNow)
+        {
+            return;
+        }
+        output.decided = true;
+        if (locals.voteOut.payload == 1)
+        {
+            locals.m.shardsVerified = (locals.m.shardCount >= 64) ? 0xFFFFFFFFFFFFFFFFULL : ((1ULL << locals.m.shardCount) - 1);
+            locals.m.failedChecks = 0;
+            if (locals.m.status == QGRAFT_MODEL_VERIFYING)
+            {
+                locals.m.status = QGRAFT_MODEL_CANDIDATE;
+            }
+        }
+        else if (locals.m.status == QGRAFT_MODEL_ACTIVE && locals.m.failedChecks < 255)
+        {
+            locals.m.failedChecks++;
+        }
+        state.mut().models.set(input.modelId, locals.m);
+    }
+
     // ------------------------------------------------------------------------ recovery paths
 
     // Anyone may call this once a peer has missed its window. The silent peer pays minFee and,
@@ -2595,7 +2684,7 @@ public:
             locals.variable = input.data.variableOptions.variable;
             locals.value = input.data.variableOptions.value;
             locals.valid = input.type == ProposalTypes::VariableYesNo
-                && locals.variable >= QGRAFT_VAR_ACTIVATE_MODEL && locals.variable <= QGRAFT_VAR_OPERATOR_BOND
+                && locals.variable >= QGRAFT_VAR_ACTIVATE_MODEL && locals.variable <= QGRAFT_VAR_HTTPREAD
                 && locals.value >= 0;
             if (locals.valid && locals.variable == QGRAFT_VAR_ACTIVATE_MODEL)
             {
@@ -2706,7 +2795,8 @@ public:
     };
     BEGIN_EPOCH_WITH_LOCALS()
     {
-        if (state.get().activeModels == 0)
+        // without ContentRead, availability is re-checked by computor votes (AttestShards) instead
+        if (state.get().activeModels == 0 || !state.get().contentReadEnabled)
         {
             return;
         }
@@ -2881,6 +2971,14 @@ public:
             {
                 state.mut().maxOperatorShareBps = locals.value;
             }
+            else if (locals.variable == QGRAFT_VAR_CONTENTREAD && locals.value <= 1)
+            {
+                state.mut().contentReadEnabled = (locals.value == 1);
+            }
+            else if (locals.variable == QGRAFT_VAR_HTTPREAD && locals.value <= 1)
+            {
+                state.mut().httpReadEnabled = (locals.value == 1);
+            }
             else if (locals.variable == QGRAFT_VAR_OPERATOR_BOND && locals.value > 0)
             {
                 state.mut().operatorBond = locals.value;
@@ -3041,6 +3139,7 @@ public:
         REGISTER_USER_PROCEDURE(RegisterOperator, 22);
         REGISTER_USER_PROCEDURE(ReassignPeer, 23);
         REGISTER_USER_PROCEDURE(WithdrawProposal, 24);
+        REGISTER_USER_PROCEDURE(AttestShards, 25);
 
         REGISTER_USER_PROCEDURE_NOTIFICATION(NotifyContentRead);
         REGISTER_USER_PROCEDURE_NOTIFICATION(NotifyHttpRead);
