@@ -1,0 +1,24 @@
+{
+  "name": "QGraft.h: compile against real QPI, contract-verify, and unit tests in core-lite's framework",
+  "stages": [
+    "compile",
+    "verify",
+    "unit"
+  ],
+  "addons": [
+    "oracle-designs"
+  ],
+  "testFilter": "ContractQGraft.*",
+  "inputs": [
+    {
+      "role": "contract",
+      "file": "QGraft.h",
+      "sha256": "952be51359c4ef085a73fcb26f584f5a48aa98274f90f219def2e1b1b63a619d"
+    },
+    {
+      "role": "test",
+      "file": "test/devkit/contract_qgraft.cpp",
+      "sha256": "cd4304e00c0729172cb5e6d24f81f5f6bfcd9a3cef2dec5e94e1397f8f6e0acb"
+    }
+  ]
+}

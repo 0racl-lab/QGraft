@@ -26,6 +26,11 @@ using namespace QPI;
 //   Exhaustion costs QU: WithdrawProposal burns 10% of the deposit; a verified submission that
 //   didn't beat the champion has 25% of its deposit burned.
 //
+// v8.1 (first compile against core-lite's real QPI, via QRig's DevKit template)
+//   Models have at most 16 shards (32 shard hashes made ProposeModel_input 1,152 bytes; transactions
+//   carry 1,024). Receipt proofs have depth 16 (QPI arrays need a power-of-two size; 24 failed).
+//   GetInfo's types are public. A comment between "}" and "else" hung contract-verify; moved.
+//
 // v8 CHANGES (execution fees; see docs/execution-fees-review.md)
 //   Qubic charges a contract for re-digesting its state on every tick it changes, so state shrank
 //   from about 11 MB to about 4 MB: 8,192 sessions, 4,096 checks and samples, 1,024 votes,
@@ -132,7 +137,7 @@ constexpr uint32 QGRAFT_QUORUM = 451;
 constexpr uint32 QGRAFT_COMPUTORS = 676;
 
 constexpr uint64 QGRAFT_MAX_MODELS = 16;
-constexpr uint64 QGRAFT_MAX_SHARDS = 32;           // 32 x 64 MiB = 2 GiB per model
+constexpr uint64 QGRAFT_MAX_SHARDS = 16;           // 16 x 64 MiB = 1 GiB per model (32 hashes broke MAX_INPUT_SIZE)
 constexpr uint64 QGRAFT_SHARD_MAX_SIZE = 67108864; // ContentRead MAX_FILE_SIZE
 constexpr uint64 QGRAFT_MAX_LINEAGES = 16;
 constexpr uint64 QGRAFT_NO_LINEAGE = 255;          // "base model only"
@@ -163,7 +168,7 @@ constexpr uint64 QGRAFT_RING_PROBE = 32;             // how far a new entry look
 constexpr sint64 QGRAFT_WITHDRAW_BURN_BPS = 1000;    // 10% of a withdrawn model deposit is burned
 constexpr sint64 QGRAFT_NO_GAIN_BURN_BPS = 2500;     // 25% of a submission deposit burned if it didn't beat the champion
 constexpr uint64 QGRAFT_MAX_SAMPLES_PER_BATCH = 4;
-constexpr uint32 QGRAFT_MERKLE_DEPTH = 24;           // up to 16.7M receipts per session
+constexpr uint32 QGRAFT_MERKLE_DEPTH = 16;           // up to 65,536 receipts per session; QPI arrays need 2^N
 constexpr uint32 QGRAFT_DEFAULT_MAX_SESSIONS_PER_NODE = 6;     // ~1.5x a 4-slot CPU node; set from a benchmark via SetCapacity
 constexpr uint64 QGRAFT_MAX_OPERATORS = 512;
 
@@ -882,6 +887,8 @@ public:
 
     // ------------------------------------------------------------------------ read-only
 
+public:
+    // read-only functions: their input and output types must be public for wallets, tools and core tests
     struct GetInfo_input {};
     struct GetInfo_output
     {
@@ -904,7 +911,7 @@ public:
     };
     PUBLIC_FUNCTION(GetInfo)
     {
-        // TODO(review): confirm qpi.queryFeeReserve and SELF_INDEX are available in functions.
+        // qpi.queryFeeReserve and SELF_INDEX are available in functions: confirmed against core-lite's real QPI
         output.feeReserve = qpi.queryFeeReserve(SELF_INDEX);
         output.keeperFee = state.get().keeperFee;
         output.modelCount = state.get().modelCount;
@@ -3229,7 +3236,7 @@ public:
         // user procedures can't run. If the reserve is low, return escrow here so it can't be stranded:
         // finalize closing sessions past their grace period and open sessions past expiry, and refund
         // requests past their deadline (no penalty for the node: the contract couldn't take answers).
-        // TODO(review): confirm qpi.queryFeeReserve and SELF_INDEX; calibrate QGRAFT_LOW_RESERVE.
+        // TODO(review): calibrate QGRAFT_LOW_RESERVE (queryFeeReserve and SELF_INDEX confirmed against the real QPI).
         if (qpi.queryFeeReserve(SELF_INDEX) < QGRAFT_LOW_RESERVE)
         {
             for (locals.vi = 0; locals.vi < QGRAFT_MAX_SESSIONS; locals.vi++)
@@ -3454,10 +3461,11 @@ public:
             {
                 state.mut().shareholderBps = locals.value;
             }
-            // splits must leave room for the largest creator royalty
             else if (locals.variable == QGRAFT_VAR_NODE_BPS && locals.value >= 0
                      && locals.value + state.get().verifierBps + state.get().royaltyBps + QGRAFT_MAX_CREATOR_BPS <= 10000)
             {
+                // splits must leave room for the largest creator royalty
+                // (a comment between "}" and "else" hangs contract-verify's parser, so keep comments inside branches)
                 state.mut().nodeBps = locals.value;
             }
             else if (locals.variable == QGRAFT_VAR_VERIFIER_BPS && locals.value >= 0
