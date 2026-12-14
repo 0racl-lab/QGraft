@@ -100,6 +100,14 @@ Two proposed oracles in [qubic-oracle-designs](https://github.com/0racl-lab/qubi
 
 This split matters because the two kinds of work are trusted in opposite ways. **Oracle data can't be recomputed**, so it needs several independent sources agreeing. **Inference can be recomputed**, so one node does the work and a few others check it. Keeping them separate also keeps blame separate: bad oracle data is disputed in the oracle system, never by slashing inference nodes that ran the model correctly.
 
+### Outsourced Computations: a possible native path
+
+Qubic's core-lite documents a second mechanism next to Oracle Machines: **Outsourced Computations (OC)**. A contract pushes a request out of Qubic; once 451 computors have signed it, OC machines run by computor operators carry it out. OC has no return path, so a contract learns the outcome through a later Oracle query.
+
+That is close to QGraft's single-request path. The contract would invoke an "inference job" OC interface with the pinned inputs (prompt hash, model hash, lineage, any oracle snapshot); the quorum-signed request reaches the machine that serves it; the output commitment comes back through an oracle interface. Dispatch would then be native and quorum-authorised rather than QGraft's own assignment logic.
+
+The trade-offs: each invocation carries a burned fee and must gather 451 signatures within a few ticks; OC machines are run by computor operators, which bears on the open question of who serves inference; and it isn't clear from the docs whether OC is live on mainnet or only in core-lite so far. Sessions, the main path, wouldn't change, because they never touch the chain per reply. Treat OC as a design option to evaluate, not a dependency.
+
 ### What is a node, and who runs them?
 
 A **node** is a machine that does work for the network. Four kinds take part:
@@ -150,7 +158,7 @@ At epoch end the contract pays royalties per live seed, returns honest miners' d
 - **Royalty transfers.** One transfer per seed is simple but wasteful; aggregate per author.
 - **Idle sessions (T7 in qgraft-sim).** Someone can open sessions on every node and sit on them for about 1,000 QU each. The contract already lets a node close any session it hosts at once, so node software must evict sessions that stay idle for more than a few minutes.
 - **Submission floods (T6).** v7 burns 25% of a deposit that didn't beat the champion, so filling all 256 slots costs about 64M QU per epoch. That prices the attack rather than preventing it; shareholders can raise the deposit by vote if it happens.
-- **State size.** v7's rings hold about 16,000 checks, samples and sessions. That needs confirming against qubic/core's per-contract state limit.
+- **Execution fees and state size.** Qubic charges a contract's fee reserve for execution time and for re-digesting its state on every tick the state changes. v7's state is about 11 MB, over 90% of it empty ring slots, and most public procedures are free to call. The [execution fee review](docs/execution-fees-review.md) proposes v8 sizes (about 3 MB, bounded by per-node caps), burning a small fee on keeper calls, writing state only on success, and an `END_EPOCH` safety valve so escrow can't be stranded if the reserve runs dry. QGraft's own burns refill its reserve, so its running costs scale with use.
 - **Re-check funding (F11 in qgraft-sim).** Paying the ContentRead re-check from the pools (the F1 fix) means it is usually skipped, because dividends empty the pools every epoch. Keep computors' sampled shard reports as the periodic check, or give availability checks their own small fee share.
 - **Computor pay (F8 in qgraft-sim).** At the illustrative fee levels the verifier pool works out to under 1 QU per attestation, so checks are effectively unpaid. Options: pay per decided check, cap attestations at the quorum, or set a minimum check fee.
 
@@ -502,7 +510,7 @@ The specialist needs two layers of data. General code teaches it to program at a
 | **General code** | Permissively licensed source code (for example a licence-filtered subset of The Stack v2), with some educational text so it can explain | Most of the tokens | Permissive licences only, recorded per file |
 | **Qubic corpus** | Qubic docs, QPI headers and examples, deployed contracts, contract proposals, oracle interfaces, plus QPI tasks with tests | Small, a few hundred MB at most, but the part that defines the model | Each source's own licence; see below |
 
-**Licence check before training.** The [qubic/core](https://github.com/qubic/core) repository is under the Anti-Military License, with some included code under MIT. Its terms need reading, and ideally a yes from the core team, before core code goes into training. A public blessing from the core team also matters politically.
+**Licence of Qubic's code.** [qubic/core](https://github.com/qubic/core) and core-lite use the Anti-Military License: MIT-style permission to use, copy, modify, merge and distribute, on two conditions. The copyright and permission notice must be kept, and the software, including every modification of it, may not be used for military purposes or by anyone whose activities are connected to the military. So training on Qubic's code is permitted. A model trained on it is arguably a modification, so QGraft's model weights should carry the same anti-military terms, which is easy to adopt and fits Qubic's ethos. (This is a reading of the licence, not legal advice.) Docs and community contracts may have their own licences, recorded per file in the data manifest. An explicit blessing from the core team is still worth asking for, for political reasons.
 
 **How the data is pinned.** Prep-mode nodes turn the sources into verified training shards; every step is pinned by hash, so anyone can rebuild the training set and check it.
 
@@ -558,8 +566,8 @@ Phase 1 is next: pin down the integer-only spec, build the first QPI task genera
 | Phase | What | Gate to the next phase |
 |---|---|---|
 | 0 · Prototype | This repo: ternary model, seed lineages, commit-reveal tests, quorum verification; cheating miner and faulty computor caught. The full market is simulated step by step in [qgraft-sim](https://github.com/0racl-lab/qgraft-sim) | Met: protocol loop works end to end |
-| 1 · Spec, generators, first model | Integer-only reference kernels, tokenizer and decoding spec, conformance tests; the first QPI generators (procedures, fixes, core facts) built on `contract-verify` and a mock QPI; licence clearance for the Qubic corpus; train the 125M model. Cross-machine determinism is being tested through the [Network Guardians pilot](guardians-pilot/README.md) | Bit-identical outputs across 3 CPU types and every runtime the network uses: Linux and Docker for Lite-node sidecars, and a bare-metal UEFI build if computors re-check inside Core |
-| 2 · Testnet market | Contract and node software on testnet: escrow, assignment, spot-checks, slashing, Oracle Machine snapshots; red-team cheating attempts | Every planted cheat caught; zero determinism faults |
+| 1 · Spec, generators, first model | Integer-only reference kernels, tokenizer and decoding spec, conformance tests; the first QPI generators (procedures, fixes, core facts) built on `contract-verify` and core-lite's real QPI and test harness; licence clearance for the Qubic corpus; train the 125M model. Cross-machine determinism is being tested through the [Network Guardians pilot](guardians-pilot/README.md) | Bit-identical outputs across 3 CPU types and every runtime the network uses: Linux and Docker for Lite-node sidecars, and a bare-metal UEFI build if computors re-check inside Core |
+| 2 · Testnet market | Contract and node software on a local testnet (for example the [all-in-one Qubic dev kit](https://github.com/double-k-3033/aio-qubic-dev-kit)): escrow, assignment, spot-checks, slashing, Oracle Machine snapshots; measure the fee reserve over busy epochs; red-team cheating attempts | Every planted cheat caught; zero determinism faults; the fee reserve sustainable |
 | 3 · Mainnet v1 | Deploy the contract via IPO; CCF-funded 500M specialist; the QPI coding assistant and the proposal reviewer for computors; fees and bonds set by vote | Computor vote (451 of 676) on base model and parameters |
 | 4 · Evolution live | Staked test providers, lineages for coding, review and docs, router, evolver royalties; the audit helper with a community bug-pattern library; Aigarth/Neuraxon base-growing as a research track | Ongoing |
 
@@ -578,7 +586,8 @@ The hardest problems are privacy (re-running answers to check them means checker
 | Legal exposure of node operators | Operators leave | Approved hashes only, verified safety filter, category opt-out |
 | Base model quality below expectations | Few paying users | The narrow QPI domain is where a small model has the best chance; structured, checkable answers first |
 | Small market | Fees too low to pay nodes and computors well | Fund as ecosystem infrastructure (CCF) at first; nodes host it on machines they already run |
-| Licence of Qubic code | Core code can't be used for training | Read the Anti-Military License terms and ask the core team first; docs and contracts may have their own terms |
+| Licence of Qubic code | The model inherits Qubic's licence conditions | The Anti-Military License permits training; release the weights with the same anti-military terms and record every source's licence in the manifest |
+| Execution fees and state size | The contract's fee reserve runs dry, it goes dormant, and escrow and bonds are stuck | Smaller state, small burned fees on keeper calls, an `END_EPOCH` safety valve; see the [execution fee review](docs/execution-fees-review.md) |
 | Small Qubic corpus | The model learns little Qubic from it | General code pretraining for programming skill; generators supply endless QPI practice; evolution specialises further |
 
 **Open questions**
@@ -586,9 +595,9 @@ The hardest problems are privacy (re-running answers to check them means checker
 - [ ] Should computors serve inference, or only a separate staked node set? This plan assumes a separate set.
 - [ ] What bond size and base check rate make cheating unprofitable at real fee levels?
 - [ ] Which test-suite providers are trusted enough to seed the first epochs?
-- [ ] Can the inference contract use Oracle Machine plumbing directly, or does it need its own node type in core?
+- [ ] Can the inference contract use Oracle Machine or Outsourced Computation plumbing directly, or does it need its own node type in core?
 - [ ] Is Computor Controlled Fund funding realistic for the 500M training run, or does it need a separate raise?
-- [ ] Will the core team approve using qubic/core code and docs for training, and under what terms?
+- [ ] Will the core team endorse training on qubic/core code and docs? The licence permits it; an endorsement matters politically.
 - [ ] Which bug patterns go into the first contract-review generator, and who curates them?
 
 ---

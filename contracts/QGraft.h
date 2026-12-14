@@ -25,8 +25,8 @@ using namespace QPI;
 //   host counts are freed; a withdrawn model proposal frees its slot.
 //   Exhaustion costs QU: WithdrawProposal burns 10% of the deposit; a verified submission that
 //   didn't beat the champion has 25% of its deposit burned.
-//   TODO(review): state size grew (about 16k checks, samples and sessions); confirm it fits
-//   qubic/core's per-contract state limit and resize if not.
+//   TODO(review): state is about 11 MB, and Qubic charges for re-digesting it on every tick it
+//   changes. docs/execution-fees-review.md proposes v8 sizes (about 3 MB) with per-node caps.
 //
 // v6 CHANGES
 //   Sampled shard checks: instead of every computor downloading a whole model to vote, each
