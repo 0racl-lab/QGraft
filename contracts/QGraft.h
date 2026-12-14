@@ -1,7 +1,7 @@
 using namespace QPI;
 
 // ============================================================================================
-// QGraft: verifiable AI inference marketplace (contract sketch, v7)
+// QGraft: verifiable AI inference marketplace (contract sketch, v8)
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) 2026 0racl-lab
 //
@@ -25,8 +25,19 @@ using namespace QPI;
 //   host counts are freed; a withdrawn model proposal frees its slot.
 //   Exhaustion costs QU: WithdrawProposal burns 10% of the deposit; a verified submission that
 //   didn't beat the champion has 25% of its deposit burned.
-//   TODO(review): state is about 11 MB, and Qubic charges for re-digesting it on every tick it
-//   changes. docs/execution-fees-review.md proposes v8 sizes (about 3 MB) with per-node caps.
+//
+// v8 CHANGES (execution fees; see docs/execution-fees-review.md)
+//   Qubic charges a contract for re-digesting its state on every tick it changes, so state shrank
+//   from about 11 MB to about 4 MB: 8,192 sessions, 4,096 checks and samples, 1,024 votes,
+//   512 one-off requests. Per-node caps now bound the rings instead of sheer size: a node with
+//   4 unrevealed samples or 4 open checks can't settle (ERR_BUSY) or take new work until they
+//   resolve, so no node can flood a ring, and nothing is skipped to make room.
+//   Keeper calls (ExpireRequest, ExpireSample, FinalizeSession, ReassignPeer) pay keeperFee
+//   (100 QU, variable 19), burned to refill the execution fee reserve.
+//   RequestInference and OpenSession advance their id counters only on success.
+//   Safety valve: END_EPOCH runs even when the reserve is empty, so when the reserve is low it
+//   finalizes sessions and refunds overdue requests, and escrow can't be stranded.
+//   GetInfo reports the fee reserve and keeper fee.
 //
 // v6 CHANGES
 //   Sampled shard checks: instead of every computor downloading a whole model to vote, each
@@ -129,8 +140,8 @@ constexpr uint64 QGRAFT_MAX_SEEDS = 512;           // per lineage
 constexpr uint64 QGRAFT_MAX_SUBMIT_SEEDS = 32;     // per submission
 constexpr uint64 QGRAFT_MAX_SUBMISSIONS = 256;     // per epoch
 constexpr uint64 QGRAFT_MAX_NODES = 1024;
-constexpr uint64 QGRAFT_MAX_REQUESTS = 4096;       // ring
-constexpr uint64 QGRAFT_MAX_VOTES = 4096;          // ring of quorum votes; live ones are never overwritten
+constexpr uint64 QGRAFT_MAX_REQUESTS = 512;        // ring; the one-off path (sessions carry the load)
+constexpr uint64 QGRAFT_MAX_VOTES = 1024;          // ring of quorum votes; live ones are never overwritten
 constexpr uint64 QGRAFT_VOTE_CANDIDATES = 4;
 constexpr uint64 QGRAFT_NONE = 0xFFFFFFFFFFFFFFFFULL;
 
@@ -142,9 +153,12 @@ constexpr uint32 QGRAFT_REVEAL_WINDOW_TICKS = 120;
 constexpr uint32 QGRAFT_SESSION_GRACE_TICKS = 120;
 constexpr uint32 QGRAFT_MAX_SESSION_TICKS = 200000;  // roughly days, depending on tick time
 
-constexpr uint64 QGRAFT_MAX_SESSIONS = 16384;        // ring; open sessions are never overwritten
-constexpr uint64 QGRAFT_MAX_CHECKS = 16384;          // ring; open checks are never overwritten
-constexpr uint64 QGRAFT_MAX_SAMPLES = 16384;         // ring; unrevealed samples are never overwritten
+constexpr uint64 QGRAFT_MAX_SESSIONS = 8192;         // ring; open sessions are never overwritten (max 1,024 nodes x 6)
+constexpr uint64 QGRAFT_MAX_CHECKS = 4096;           // ring; open checks are never overwritten (max 1,024 nodes x 4)
+constexpr uint64 QGRAFT_MAX_SAMPLES = 4096;          // ring; unrevealed samples are never overwritten (max 1,024 nodes x 4)
+constexpr uint32 QGRAFT_MAX_OPEN_SAMPLES_PER_NODE = 4;   // unrevealed samples a node may have before it must reveal
+constexpr uint32 QGRAFT_MAX_OPEN_CHECKS_PER_NODE = 4;    // open checks against a node before it must wait
+constexpr sint64 QGRAFT_LOW_RESERVE = 50000000;      // TODO(review): calibrate on testnet; below this END_EPOCH runs the safety valve
 constexpr uint64 QGRAFT_RING_PROBE = 32;             // how far a new entry looks ahead for a free slot
 constexpr sint64 QGRAFT_WITHDRAW_BURN_BPS = 1000;    // 10% of a withdrawn model deposit is burned
 constexpr sint64 QGRAFT_NO_GAIN_BURN_BPS = 2500;     // 25% of a submission deposit burned if it didn't beat the champion
@@ -170,6 +184,7 @@ constexpr sint64 QGRAFT_DEFAULT_NEW_NODE_CHECK_BPS = 5000;
 constexpr sint64 QGRAFT_DEFAULT_SLASH_MULTIPLE = 50;
 constexpr sint64 QGRAFT_DEFAULT_PEER_CHECK_FEE = 1000;   // paid to a peer checking a session receipt
 constexpr sint64 QGRAFT_DEFAULT_OPERATOR_BOND = 100000000;
+constexpr sint64 QGRAFT_DEFAULT_KEEPER_FEE = 100;           // burned on keeper calls; refills the execution fee reserve
 constexpr sint64 QGRAFT_DEFAULT_MAX_OPERATOR_SHARE_BPS = 2500;  // max 25% of open sessions per operator
 
 // proposal variables
@@ -191,6 +206,7 @@ constexpr uint64 QGRAFT_VAR_MAX_OPERATOR_SHARE_BPS = 15;
 constexpr uint64 QGRAFT_VAR_OPERATOR_BOND = 16;
 constexpr uint64 QGRAFT_VAR_CONTENTREAD = 17;      // value 1 = use the ContentRead oracle, 0 = computor votes
 constexpr uint64 QGRAFT_VAR_HTTPREAD = 18;         // value 1 = allow HttpRead snapshots on requests
+constexpr uint64 QGRAFT_VAR_KEEPER_FEE = 19;       // QU burned per keeper call
 
 // licences accepted for commercial hosting
 constexpr uint8 QGRAFT_LICENCE_MIT = 1;
@@ -255,6 +271,7 @@ constexpr uint32 QGRAFT_ERR_TOO_LATE = 12;
 constexpr uint32 QGRAFT_ERR_BAD_REVEAL = 13;
 constexpr uint32 QGRAFT_ERR_BAD_SIGNATURE = 14;
 constexpr uint32 QGRAFT_ERR_BAD_PROOF = 15;
+constexpr uint32 QGRAFT_ERR_BUSY = 16;            // node has too many unrevealed samples or open checks
 
 struct QGRAFT2
 {
@@ -335,6 +352,8 @@ public:
         uint32 maxSessions;                         // concurrent sessions this node accepts
         uint32 openSessions;
         uint64 operatorIndex;                       // which operator runs this node
+        uint32 openSamples;                         // unrevealed samples (v8 cap: 4)
+        uint32 openChecks;                          // open checks against this node (v8 cap: 4)
     };
 
     struct Request
@@ -390,6 +409,7 @@ public:
         uint64 receiptIndex;
         id receiptRoot;
         uint64 checkId;
+        uint64 nodeIndex;                           // the host that must reveal it
         uint32 status;
         uint32 revealBy;
     };
@@ -516,6 +536,7 @@ public:
         sint64 operatorBond;
         sint64 maxOperatorShareBps;
         sint64 proposalFee;
+        sint64 keeperFee;
         bit contentReadEnabled;                     // off until the ContentRead oracle is live (vote 17)
         bit httpReadEnabled;                        // off until the HttpRead oracle is live (vote 18)
         // sampled shard reports this epoch (used while ContentRead is off): index = modelId * 32 + shard
@@ -713,7 +734,9 @@ public:
                 locals.ok = locals.i != input.exclude && locals.n.status == QGRAFT_NODE_ACTIVE
                     && locals.n.ask.get(input.modelId) > 0 && locals.n.ask.get(input.modelId) <= input.maxPrice
                     && locals.n.operatorIndex != input.excludeOperator
-                    && (!input.needCapacity || locals.n.openSessions < locals.n.maxSessions);
+                    && (!input.needCapacity || (locals.n.openSessions < locals.n.maxSessions
+                                                && locals.n.openSamples < QGRAFT_MAX_OPEN_SAMPLES_PER_NODE
+                                                && locals.n.openChecks < QGRAFT_MAX_OPEN_CHECKS_PER_NODE));
                 if (locals.ok && input.applyShareCap)
                 {
                     locals.op = state.get().operators.get(locals.n.operatorIndex);
@@ -771,6 +794,45 @@ public:
     }
 
     // Fix the inference input and assign a host (after the optional oracle snapshot).
+    // v8: a node's sample or check is resolved, so it frees one of its capped slots.
+    struct ReleaseNode_input { uint64 nodeIndex; uint32 samples; uint32 checks; };
+    struct ReleaseNode_output {};
+    struct ReleaseNode_locals { Node n; };
+    PRIVATE_PROCEDURE_WITH_LOCALS(ReleaseNode)
+    {
+        locals.n = state.get().nodes.get(input.nodeIndex);
+        locals.n.openSamples = (locals.n.openSamples > input.samples) ? locals.n.openSamples - input.samples : 0;
+        locals.n.openChecks = (locals.n.openChecks > input.checks) ? locals.n.openChecks - input.checks : 0;
+        state.mut().nodes.set(input.nodeIndex, locals.n);
+    }
+
+    // v8: keeper calls pay keeperFee, burned to refill this contract's execution fee reserve.
+    // Burning doesn't touch contract state, so a failed keeper call costs no state digest.
+    struct TakeKeeperFee_input {};
+    struct TakeKeeperFee_output { bit ok; };
+    struct TakeKeeperFee_locals {};
+    PRIVATE_PROCEDURE_WITH_LOCALS(TakeKeeperFee)
+    {
+        if (qpi.invocationReward() < state.get().keeperFee)
+        {
+            if (qpi.invocationReward() > 0)
+            {
+                qpi.transfer(qpi.invocator(), qpi.invocationReward());
+            }
+            output.ok = false;
+            return;
+        }
+        if (qpi.invocationReward() > state.get().keeperFee)
+        {
+            qpi.transfer(qpi.invocator(), qpi.invocationReward() - state.get().keeperFee);
+        }
+        if (state.get().keeperFee > 0)
+        {
+            qpi.burn(state.get().keeperFee);
+        }
+        output.ok = true;
+    }
+
     struct Assign_input { uint64 slot; };
     struct Assign_output { bit ok; };
     struct Assign_locals
@@ -837,9 +899,14 @@ public:
         sint64 slashMultiple;
         sint64 totalBurned;
         sint64 totalSlashed;
+        sint64 feeReserve;                          // this contract's execution fee reserve
+        sint64 keeperFee;
     };
     PUBLIC_FUNCTION(GetInfo)
     {
+        // TODO(review): confirm qpi.queryFeeReserve and SELF_INDEX are available in functions.
+        output.feeReserve = qpi.queryFeeReserve(SELF_INDEX);
+        output.keeperFee = state.get().keeperFee;
         output.modelCount = state.get().modelCount;
         output.activeModels = state.get().activeModels;
         output.activeNodes = state.get().activeNodes;
@@ -1094,8 +1161,8 @@ public:
         }
     }
 
-    typedef OracleNotificationInput<OI::ContentRead> NotifyContentRead_input;
-    typedef NoData NotifyContentRead_output;
+    using NotifyContentRead_input = OracleNotificationInput<OI::ContentRead>;
+    using NotifyContentRead_output = NoData;
     struct NotifyContentRead_locals { uint64 key; uint64 modelId; uint64 shard; Model m; uint64 allBits; };
     PRIVATE_PROCEDURE_WITH_LOCALS(NotifyContentRead)
     {
@@ -1396,7 +1463,7 @@ public:
         uint64 receiptIndex;
     };
     struct OpenCheck_output { uint64 checkId; bit opened; };
-    struct OpenCheck_locals { Check c; uint64 slot; uint64 probe; PickNode_input pickIn; PickNode_output pickOut; };
+    struct OpenCheck_locals { Check c; uint64 slot; uint64 probe; PickNode_input pickIn; PickNode_output pickOut; Node server; };
     PRIVATE_PROCEDURE_WITH_LOCALS(OpenCheck)
     {
         // skip ids whose slot still holds an open check; never overwrite one
@@ -1464,6 +1531,9 @@ public:
         }
         state.mut().checks.set(locals.slot, locals.c);
         output.checkId = locals.c.checkId;
+        locals.server = state.get().nodes.get(input.serverIndex);
+        locals.server.openChecks++;
+        state.mut().nodes.set(input.serverIndex, locals.server);
     }
 
     // ------------------------------------------------------------------------ single requests
@@ -1486,6 +1556,7 @@ public:
     struct RequestInference_locals
     {
         uint64 probe;
+        uint64 newId;
         Request req;
         uint64 slot;
         sint64 escrow;
@@ -1526,17 +1597,19 @@ public:
             {
                 output.returnCode = QGRAFT_ERR_PAYMENT;
             }
-            // skip ids whose slot holds a request still waiting or assigned; never overwrite one
+            // skip ids whose slot holds a request still waiting or assigned; never overwrite one.
+            // The counter is written only once the request is created (v8: no state change on failure).
+            locals.newId = state.get().nextRequestId;
             for (locals.probe = 0; output.returnCode == QGRAFT_OK && locals.probe < QGRAFT_RING_PROBE; locals.probe++)
             {
-                locals.slot = mod<uint64>(state.get().nextRequestId, QGRAFT_MAX_REQUESTS);
+                locals.slot = mod<uint64>(locals.newId, QGRAFT_MAX_REQUESTS);
                 locals.req = state.get().requests.get(locals.slot);
                 if (locals.req.requestId == 0
                     || (locals.req.status != QGRAFT_REQ_AWAITING_DATA && locals.req.status != QGRAFT_REQ_ASSIGNED))
                 {
                     break;
                 }
-                state.mut().nextRequestId++;
+                locals.newId++;
             }
             if (output.returnCode == QGRAFT_OK && locals.probe == QGRAFT_RING_PROBE)
             {
@@ -1553,7 +1626,7 @@ public:
         }
 
         setMemory(locals.req, 0);
-        locals.req.requestId = state.get().nextRequestId;
+        locals.req.requestId = locals.newId;
         locals.req.requester = qpi.invocator();
         locals.req.promptHash = input.promptHash;
         locals.req.escrow = locals.escrow;
@@ -1568,7 +1641,7 @@ public:
         locals.req.oracleQueryId = -1;
         locals.req.checkId = QGRAFT_NONE;
         output.requestId = locals.req.requestId;
-        state.mut().nextRequestId++;
+        state.mut().nextRequestId = locals.newId + 1;
         state.mut().heldEscrow += locals.escrow;
 
         if (input.useOracle)
@@ -1601,8 +1674,8 @@ public:
         }
     }
 
-    typedef OracleNotificationInput<OI::HttpRead> NotifyHttpRead_input;
-    typedef NoData NotifyHttpRead_output;
+    using NotifyHttpRead_input = OracleNotificationInput<OI::HttpRead>;
+    using NotifyHttpRead_output = NoData;
     struct NotifyHttpRead_locals { uint64 requestId; uint64 slot; Request req; Assign_input assignIn; Assign_output assignOut; };
     PRIVATE_PROCEDURE_WITH_LOCALS(NotifyHttpRead)
     {
@@ -1782,12 +1855,14 @@ public:
     // Anyone may expire a single request the node didn't answer in time: full refund, small penalty.
     struct ExpireRequest_input { uint64 requestId; };
     struct ExpireRequest_output { uint32 returnCode; };
-    struct ExpireRequest_locals { uint64 slot; Request req; Slash_input sIn; Slash_output sOut; };
+    struct ExpireRequest_locals { uint64 slot; Request req; Slash_input sIn; Slash_output sOut; TakeKeeperFee_input feeIn; TakeKeeperFee_output feeOk; };
     PUBLIC_PROCEDURE_WITH_LOCALS(ExpireRequest)
     {
-        if (qpi.invocationReward() > 0)
+        CALL(TakeKeeperFee, locals.feeIn, locals.feeOk);    // v8: burned keeper fee
+        if (!locals.feeOk.ok)
         {
-            qpi.transfer(qpi.invocator(), qpi.invocationReward());
+            output.returnCode = QGRAFT_ERR_PAYMENT;
+            return;
         }
         locals.slot = mod<uint64>(input.requestId, QGRAFT_MAX_REQUESTS);
         locals.req = state.get().requests.get(locals.slot);
@@ -1824,6 +1899,7 @@ public:
     struct OpenSession_locals
     {
         uint64 probe;
+        uint64 newId;
         Session s;
         Node n;
         Operator op;
@@ -1853,16 +1929,18 @@ public:
         else
         {
             // skip ids whose slot holds a session that is still open or closing, so one
-            // long-lived session can't block every new one when the counter comes round
+            // long-lived session can't block every new one when the counter comes round.
+            // The counter is written only once the session opens (v8: no state change on failure).
+            locals.newId = state.get().nextSessionId;
             for (locals.probe = 0; locals.probe < QGRAFT_RING_PROBE; locals.probe++)
             {
-                locals.slot = mod<uint64>(state.get().nextSessionId, QGRAFT_MAX_SESSIONS);
+                locals.slot = mod<uint64>(locals.newId, QGRAFT_MAX_SESSIONS);
                 if (state.get().sessions.get(locals.slot).sessionId == 0
                     || state.get().sessions.get(locals.slot).status == QGRAFT_SESSION_CLOSED)
                 {
                     break;
                 }
-                state.mut().nextSessionId++;
+                locals.newId++;
             }
             if (locals.probe == QGRAFT_RING_PROBE)
             {
@@ -1876,7 +1954,7 @@ public:
             locals.pickIn.maxPrice = input.maxPricePerKiloToken;
             locals.pickIn.exclude = input.excludeNode;
             locals.pickIn.excludeOperator = QGRAFT_NONE;
-            locals.pickIn.salt = state.get().nextSessionId ^ 0x5E55ULL;
+            locals.pickIn.salt = locals.newId ^ 0x5E55ULL;
             locals.pickIn.needCapacity = true;
             locals.pickIn.applyShareCap = true;          // spread sessions across operators first
             CALL(PickNode, locals.pickIn, locals.pickOut);
@@ -1900,7 +1978,7 @@ public:
         }
 
         setMemory(locals.s, 0);
-        locals.s.sessionId = state.get().nextSessionId;
+        locals.s.sessionId = locals.newId;
         locals.s.user = qpi.invocator();
         locals.s.modelId = input.modelId;
         locals.s.lineageId = input.lineageId;
@@ -1915,7 +1993,7 @@ public:
         locals.s.openTick = qpi.tick();
         locals.s.expiresTick = qpi.tick() + input.durationTicks;
         state.mut().sessions.set(locals.slot, locals.s);
-        state.mut().nextSessionId++;
+        state.mut().nextSessionId = locals.newId + 1;
         state.mut().heldEscrow += locals.s.budget;
 
         locals.n = state.get().nodes.get(locals.pickOut.nodeIndex);
@@ -1969,6 +2047,8 @@ public:
         Sample old;
         uint64 sampleSlot;
         uint64 probe;
+        uint32 created;
+        Node n;
     };
     PUBLIC_PROCEDURE_WITH_LOCALS(SettleBatch)
     {
@@ -2004,6 +2084,14 @@ public:
         if (!qpi.signatureValidity(locals.s.user, locals.digest, input.userSignature))
         {
             output.returnCode = QGRAFT_ERR_BAD_SIGNATURE;
+            return;
+        }
+        // v8: a node must reveal its samples and wait for its open checks before settling more,
+        // so no node can flood the sample or check rings
+        if (state.get().nodes.get(locals.s.nodeIndex).openSamples >= QGRAFT_MAX_OPEN_SAMPLES_PER_NODE
+            || state.get().nodes.get(locals.s.nodeIndex).openChecks >= QGRAFT_MAX_OPEN_CHECKS_PER_NODE)
+        {
+            output.returnCode = QGRAFT_ERR_BUSY;
             return;
         }
 
@@ -2047,6 +2135,7 @@ public:
             locals.smp.receiptIndex = locals.s.receiptsSettled + mod<uint64>(locals.h.u64._0, locals.newReceipts);
             locals.smp.receiptRoot = input.receiptRoot;
             locals.smp.revealBy = qpi.tick() + QGRAFT_REVEAL_WINDOW_TICKS;
+            locals.smp.nodeIndex = locals.s.nodeIndex;
             locals.smp.status = QGRAFT_SAMPLE_AWAITING;
             // skip ids whose slot still holds an unrevealed sample; never overwrite one
             for (locals.probe = 0; locals.probe < QGRAFT_RING_PROBE; locals.probe++)
@@ -2067,8 +2156,15 @@ public:
             locals.smp.sampleId = state.get().nextSampleId;
             state.mut().samples.set(locals.sampleSlot, locals.smp);
             state.mut().nextSampleId++;
+            locals.created++;
         }
         output.sampled = (uint32)locals.samples;
+        if (locals.created > 0)
+        {
+            locals.n = state.get().nodes.get(locals.s.nodeIndex);
+            locals.n.openSamples += locals.created;
+            state.mut().nodes.set(locals.s.nodeIndex, locals.n);
+        }
 
         locals.s.receiptsSettled = input.receiptCount;
         locals.s.tokensSettled = input.cumulativeTokens;
@@ -2100,6 +2196,8 @@ public:
         uint32 level;
         OpenCheck_input chkIn;
         OpenCheck_output chkOut;
+        ReleaseNode_input relIn;
+        ReleaseNode_output relOut;
     };
     PUBLIC_PROCEDURE_WITH_LOCALS(RevealReceipt)
     {
@@ -2152,6 +2250,10 @@ public:
         }
 
         locals.smp.status = QGRAFT_SAMPLE_REVEALED;
+        locals.relIn.nodeIndex = locals.smp.nodeIndex;
+        locals.relIn.samples = 1;
+        locals.relIn.checks = 0;
+        CALL(ReleaseNode, locals.relIn, locals.relOut);
         locals.chkIn.inputHash = input.inputHash;
         locals.chkIn.outputCommit = input.outputCommit;
         locals.chkIn.payer = locals.s.user;
@@ -2170,12 +2272,14 @@ public:
     // A host that doesn't reveal a sampled receipt in time can't prove the answer: slashed.
     struct ExpireSample_input { uint64 sampleId; };
     struct ExpireSample_output { uint32 returnCode; };
-    struct ExpireSample_locals { uint64 slot; Sample smp; Session s; Slash_input sIn; Slash_output sOut; };
+    struct ExpireSample_locals { uint64 slot; Sample smp; Session s; Slash_input sIn; Slash_output sOut; TakeKeeperFee_input feeIn; TakeKeeperFee_output feeOk; ReleaseNode_input relIn; ReleaseNode_output relOut; };
     PUBLIC_PROCEDURE_WITH_LOCALS(ExpireSample)
     {
-        if (qpi.invocationReward() > 0)
+        CALL(TakeKeeperFee, locals.feeIn, locals.feeOk);    // v8: burned keeper fee
+        if (!locals.feeOk.ok)
         {
-            qpi.transfer(qpi.invocator(), qpi.invocationReward());
+            output.returnCode = QGRAFT_ERR_PAYMENT;
+            return;
         }
         locals.slot = mod<uint64>(input.sampleId, QGRAFT_MAX_SAMPLES);
         locals.smp = state.get().samples.get(locals.slot);
@@ -2185,8 +2289,11 @@ public:
             return;
         }
         locals.smp.status = QGRAFT_SAMPLE_EXPIRED;
-        locals.s = state.get().sessions.get(mod<uint64>(locals.smp.sessionId, QGRAFT_MAX_SESSIONS));
-        locals.sIn.nodeIndex = locals.s.nodeIndex;
+        locals.relIn.nodeIndex = locals.smp.nodeIndex;
+        locals.relIn.samples = 1;
+        locals.relIn.checks = 0;
+        CALL(ReleaseNode, locals.relIn, locals.relOut);
+        locals.sIn.nodeIndex = locals.smp.nodeIndex;
         locals.sIn.amount = state.get().minFee * state.get().slashMultiple;
         CALL(Slash, locals.sIn, locals.sOut);
         if (locals.sOut.slashed > 0)
@@ -2227,22 +2334,14 @@ public:
         state.mut().sessions.set(locals.slot, locals.s);
     }
 
-    struct FinalizeSession_input { uint64 sessionId; };
-    struct FinalizeSession_output { uint32 returnCode; sint64 refunded; };
-    struct FinalizeSession_locals { uint64 slot; Session s; Node n; Operator op; };
-    PUBLIC_PROCEDURE_WITH_LOCALS(FinalizeSession)
+    // Pay out the end of a session: refund the unused budget, free the host's session slot.
+    // Used by FinalizeSession and by END_EPOCH's safety valve.
+    struct FinalizeSlot_input { uint64 slot; };
+    struct FinalizeSlot_output { sint64 refunded; };
+    struct FinalizeSlot_locals { Session s; Node n; Operator op; };
+    PRIVATE_PROCEDURE_WITH_LOCALS(FinalizeSlot)
     {
-        if (qpi.invocationReward() > 0)
-        {
-            qpi.transfer(qpi.invocator(), qpi.invocationReward());
-        }
-        locals.slot = mod<uint64>(input.sessionId, QGRAFT_MAX_SESSIONS);
-        locals.s = state.get().sessions.get(locals.slot);
-        if (locals.s.sessionId != input.sessionId || locals.s.status != QGRAFT_SESSION_CLOSING || qpi.tick() < locals.s.finalizeTick)
-        {
-            output.returnCode = QGRAFT_ERR_WRONG_STATE;
-            return;
-        }
+        locals.s = state.get().sessions.get(input.slot);
         output.refunded = locals.s.budget - locals.s.paid;
         if (output.refunded > 0)
         {
@@ -2250,7 +2349,7 @@ public:
             state.mut().heldEscrow -= output.refunded;
         }
         locals.s.status = QGRAFT_SESSION_CLOSED;
-        state.mut().sessions.set(locals.slot, locals.s);
+        state.mut().sessions.set(input.slot, locals.s);
         locals.n = state.get().nodes.get(locals.s.nodeIndex);
         if (locals.n.openSessions > 0)
         {
@@ -2267,6 +2366,29 @@ public:
         {
             state.mut().totalOpenSessions--;
         }
+    }
+
+    struct FinalizeSession_input { uint64 sessionId; };
+    struct FinalizeSession_output { uint32 returnCode; sint64 refunded; };
+    struct FinalizeSession_locals { uint64 slot; Session s; TakeKeeperFee_input feeIn; TakeKeeperFee_output feeOk; FinalizeSlot_input finIn; FinalizeSlot_output finOut; };
+    PUBLIC_PROCEDURE_WITH_LOCALS(FinalizeSession)
+    {
+        CALL(TakeKeeperFee, locals.feeIn, locals.feeOk);    // v8: burned keeper fee
+        if (!locals.feeOk.ok)
+        {
+            output.returnCode = QGRAFT_ERR_PAYMENT;
+            return;
+        }
+        locals.slot = mod<uint64>(input.sessionId, QGRAFT_MAX_SESSIONS);
+        locals.s = state.get().sessions.get(locals.slot);
+        if (locals.s.sessionId != input.sessionId || locals.s.status != QGRAFT_SESSION_CLOSING || qpi.tick() < locals.s.finalizeTick)
+        {
+            output.returnCode = QGRAFT_ERR_WRONG_STATE;
+            return;
+        }
+        locals.finIn.slot = locals.slot;
+        CALL(FinalizeSlot, locals.finIn, locals.finOut);
+        output.refunded = locals.finOut.refunded;
     }
 
     // ------------------------------------------------------------------------ checking
@@ -2306,6 +2428,10 @@ public:
             locals.c.checkReward = 0;
             locals.server = state.get().nodes.get(locals.c.serverIndex);
             locals.server.passed++;
+            if (locals.server.openChecks > 0)
+            {
+                locals.server.openChecks--;
+            }
             locals.server.checkBps = div<sint64>(locals.server.checkBps * 3LL, 4LL);
             if (locals.server.checkBps < state.get().baseCheckBps)
             {
@@ -2329,6 +2455,8 @@ public:
     struct AttestCheck_output { uint32 returnCode; bit decided; bit serverWasRight; };
     struct AttestCheck_locals
     {
+        ReleaseNode_input relIn;
+        ReleaseNode_output relOut;
         IsComputor_input isIn;
         IsComputor_output isOut;
         CastVote_input voteIn;
@@ -2459,6 +2587,11 @@ public:
             locals.c.checkReward = 0;
         }
         state.mut().checks.set(locals.slot, locals.c);
+        // decided: the server no longer has this check open (v8 cap)
+        locals.relIn.nodeIndex = locals.c.serverIndex;
+        locals.relIn.samples = 0;
+        locals.relIn.checks = 1;
+        CALL(ReleaseNode, locals.relIn, locals.relOut);
     }
 
     // ------------------------------------------------------------------------ evolution
@@ -2721,8 +2854,8 @@ public:
     }
 
     // What a computor's checker tool asks first: which shard is mine this epoch?
-    typedef ShardAssignment_input GetShardAssignment_input;
-    typedef ShardAssignment_output GetShardAssignment_output;
+    using GetShardAssignment_input = ShardAssignment_input;
+    using GetShardAssignment_output = ShardAssignment_output;
     struct GetShardAssignment_locals { ShardAssignment_input aIn; };
     PUBLIC_FUNCTION_WITH_LOCALS(GetShardAssignment)
     {
@@ -2792,12 +2925,14 @@ public:
     // node). Only if there is none, or the second peer is also silent, do computors decide.
     struct ReassignPeer_input { uint64 checkId; };
     struct ReassignPeer_output { uint32 returnCode; bit reassigned; };
-    struct ReassignPeer_locals { uint64 slot; Check c; Slash_input sIn; Slash_output sOut; PickNode_input pickIn; PickNode_output pickOut; };
+    struct ReassignPeer_locals { uint64 slot; Check c; Slash_input sIn; Slash_output sOut; PickNode_input pickIn; PickNode_output pickOut; TakeKeeperFee_input feeIn; TakeKeeperFee_output feeOk; };
     PUBLIC_PROCEDURE_WITH_LOCALS(ReassignPeer)
     {
-        if (qpi.invocationReward() > 0)
+        CALL(TakeKeeperFee, locals.feeIn, locals.feeOk);    // v8: burned keeper fee
+        if (!locals.feeOk.ok)
         {
-            qpi.transfer(qpi.invocator(), qpi.invocationReward());
+            output.returnCode = QGRAFT_ERR_PAYMENT;
+            return;
         }
         locals.slot = mod<uint64>(input.checkId, QGRAFT_MAX_CHECKS);
         locals.c = state.get().checks.get(locals.slot);
@@ -2882,8 +3017,8 @@ public:
 
     // ------------------------------------------------------------------------ shareholder proposals
 
-    typedef ProposalDataYesNo SetShareholderProposal_input;
-    typedef uint16 SetShareholderProposal_output;
+    using SetShareholderProposal_input = ProposalDataYesNo;
+    using SetShareholderProposal_output = uint16;
     struct SetShareholderProposal_locals { bit valid; uint64 variable; sint64 value; uint64 modelId; };
     PUBLIC_PROCEDURE_WITH_LOCALS(SetShareholderProposal)
     {
@@ -2893,7 +3028,7 @@ public:
             locals.variable = input.data.variableOptions.variable;
             locals.value = input.data.variableOptions.value;
             locals.valid = input.type == ProposalTypes::VariableYesNo
-                && locals.variable >= QGRAFT_VAR_ACTIVATE_MODEL && locals.variable <= QGRAFT_VAR_HTTPREAD
+                && locals.variable >= QGRAFT_VAR_ACTIVATE_MODEL && locals.variable <= QGRAFT_VAR_KEEPER_FEE
                 && locals.value >= 0;
             if (locals.valid && locals.variable == QGRAFT_VAR_ACTIVATE_MODEL)
             {
@@ -2980,6 +3115,7 @@ public:
         state.mut().operatorBond = QGRAFT_DEFAULT_OPERATOR_BOND;
         state.mut().maxOperatorShareBps = QGRAFT_DEFAULT_MAX_OPERATOR_SHARE_BPS;
         state.mut().proposalFee = 1000000;
+        state.mut().keeperFee = QGRAFT_DEFAULT_KEEPER_FEE;
         state.mut().nextRequestId = 1;
         state.mut().nextSessionId = 1;
         state.mut().nextSampleId = 1;
@@ -3054,6 +3190,11 @@ public:
 
     struct END_EPOCH_locals
     {
+        uint64 vi;
+        Session vs;
+        Request vr;
+        FinalizeSlot_input finIn;
+        FinalizeSlot_output finOut;
         sint32 proposalIndex;
         ProposalDataT proposal;
         ProposalSummarizedVotingDataV1 results;
@@ -3084,6 +3225,39 @@ public:
     };
     END_EPOCH_WITH_LOCALS()
     {
+        // v8 safety valve. Qubic runs END_EPOCH even when the execution fee reserve is empty, when
+        // user procedures can't run. If the reserve is low, return escrow here so it can't be stranded:
+        // finalize closing sessions past their grace period and open sessions past expiry, and refund
+        // requests past their deadline (no penalty for the node: the contract couldn't take answers).
+        // TODO(review): confirm qpi.queryFeeReserve and SELF_INDEX; calibrate QGRAFT_LOW_RESERVE.
+        if (qpi.queryFeeReserve(SELF_INDEX) < QGRAFT_LOW_RESERVE)
+        {
+            for (locals.vi = 0; locals.vi < QGRAFT_MAX_SESSIONS; locals.vi++)
+            {
+                locals.vs = state.get().sessions.get(locals.vi);
+                if (locals.vs.sessionId != 0
+                    && ((locals.vs.status == QGRAFT_SESSION_CLOSING && qpi.tick() >= locals.vs.finalizeTick)
+                        || (locals.vs.status == QGRAFT_SESSION_OPEN && qpi.tick() > locals.vs.expiresTick)))
+                {
+                    locals.finIn.slot = locals.vi;
+                    CALL(FinalizeSlot, locals.finIn, locals.finOut);
+                }
+            }
+            for (locals.vi = 0; locals.vi < QGRAFT_MAX_REQUESTS; locals.vi++)
+            {
+                locals.vr = state.get().requests.get(locals.vi);
+                if (locals.vr.requestId != 0 && locals.vr.status == QGRAFT_REQ_ASSIGNED && qpi.tick() > locals.vr.deadlineTick
+                    && locals.vr.escrow > 0)
+                {
+                    qpi.transfer(locals.vr.requester, locals.vr.escrow);
+                    state.mut().heldEscrow -= locals.vr.escrow;
+                    locals.vr.escrow = 0;
+                    locals.vr.status = QGRAFT_REQ_REFUNDED;
+                    state.mut().requests.set(locals.vi, locals.vr);
+                }
+            }
+        }
+
         // 0. tally this epoch's sampled shard reports (only while ContentRead is off). A shard counts
         //    as missing when more of its computors report it missing than available (at least 2); a
         //    shard counts as confirmed when at least `need` computors found it (3, or fewer if there
@@ -3267,6 +3441,10 @@ public:
             else if (locals.variable == QGRAFT_VAR_HTTPREAD && locals.value <= 1)
             {
                 state.mut().httpReadEnabled = (locals.value == 1);
+            }
+            else if (locals.variable == QGRAFT_VAR_KEEPER_FEE && locals.value <= 1000000)
+            {
+                state.mut().keeperFee = locals.value;
             }
             else if (locals.variable == QGRAFT_VAR_OPERATOR_BOND && locals.value > 0)
             {

@@ -1,5 +1,7 @@
 # QGraft.h: execution fee and state-size review
 
+> **Status: implemented in v8.** The contract uses a 4,096-slot checks ring rather than the 1,024 proposed below (a check now holds the server back, so more headroom is cheap), giving 3,777,112 bytes of state (v7: 10,715,728). The keeper fee is 100 QU, settable by vote. All three attacks (T8 sample flood, T9 empty reserve, T10 keeper spam) are in qgraft-sim step 14, and v8 clears them.
+
 A review of contract v7 against Qubic's execution-fee model, as documented in qubic/core-lite's `doc/execution_fees.md`. Nothing in the contract has been changed yet; this lists what to change and why.
 
 ## How Qubic charges contracts

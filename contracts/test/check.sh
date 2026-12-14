@@ -5,3 +5,4 @@ set -e
 cd "$(dirname "$0")/.."
 g++ -std=c++17 -fsyntax-only -Wall -Wno-unused-const-variable -include test/qpi_mock.h -x c++ QGraft.h
 echo "QGraft.h: compiles against the mock QPI"
+python3 test/qpi_scan.py QGraft.h

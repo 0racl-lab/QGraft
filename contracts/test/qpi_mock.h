@@ -93,6 +93,10 @@ namespace OI
 }
 template <class OI_T> struct OracleNotificationInput { sint64 queryId; uint32 status; typename OI_T::OracleReply reply; };
 
+#ifndef SELF_INDEX
+#define SELF_INDEX 0
+#endif
+
 // --- the QPI context
 struct QpiContext
 {
@@ -100,6 +104,7 @@ struct QpiContext
     sint64 invocationReward() const { return 0; }
     void transfer(const id&, sint64) const {}
     void burn(sint64) const {}
+    sint64 queryFeeReserve(uint32) const { return 1000000000; }
     uint32 tick() const { return 0; }
     uint16 epoch() const { return 0; }
     template <class T> id K12(const T&) const { return {}; }
