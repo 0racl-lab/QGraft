@@ -19,7 +19,7 @@ Stages:
      are caught.
   4. Report: before/after accuracy on fresh data, how many weights changed,
      how many bytes the evolved organisms take on-chain, a determinism
-     check, and a mini "chatbot" that routes each prompt to a species.
+     check, and a mini router that sends each prompt to a species.
 """
 
 import json
@@ -110,7 +110,7 @@ def main():
                                         [p for p, _ in test_sub[:300]])) for _ in range(3)}
     log(f"  distinct output hashes: {len(hashes)}  -> {'bit-identical' if len(hashes) == 1 else 'MISMATCH'}")
 
-    log("\n  mini 'chatbot': route each prompt to the species for its operator")
+    log("\n  mini router: send each prompt to the species for its operator")
     router = {"+": organisms["adder"], "-": organisms["subtractor"]}
     demo = np.random.default_rng(31337)
     for p, a in T.make_problems(demo, 8, "mix", subtract_share=0.5):

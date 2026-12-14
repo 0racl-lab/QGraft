@@ -75,7 +75,7 @@ using namespace QPI;
 //     rest of the escrow is refunded.
 //   - Each model can carry a creator royalty (up to 10% of each fee).
 //
-// SESSIONS (the scalable path for chat)
+// SESSIONS (the scalable path for ongoing work, such as a coding session)
 //   - OpenSession: one transaction locks a budget and assigns one host at random (among hosts
 //     of the model, at or below the user's price, with a free session slot).
 //   - Queries and answers then go directly between user and host, off-chain. After each answer
@@ -361,7 +361,7 @@ public:
         uint32 deadlineTick;
     };
 
-    // A chat session: one host, one budget, many off-chain queries settled in batches.
+    // A session: one host, one budget, many off-chain queries settled in batches.
     struct Session
     {
         uint64 sessionId;                           // 0 = empty slot
@@ -1471,7 +1471,7 @@ public:
     // One-off request (also the path for requests that need an HttpRead snapshot).
     // invocationReward = escrow: max(minFee, maxPrice * maxTokens / 1000), plus the HttpRead
     // fee if useOracle is set (destroyed by QUERY_ORACLE). Unused escrow is refunded.
-    // For ongoing chat, use sessions instead: one transaction to open, one per batch.
+    // For ongoing work, use sessions instead: one transaction to open, one per batch.
     struct RequestInference_input
     {
         id promptHash;
@@ -1813,7 +1813,7 @@ public:
 
     // ------------------------------------------------------------------------ sessions
 
-    // Open a chat session: one transaction, one random host assignment, a locked budget.
+    // Open a session: one transaction, one random host assignment, a locked budget.
     // After this, queries and answers go directly between user and host off-chain. After each
     // answer the user signs a RECEIPT STATE: receipt count, cumulative tokens and a Merkle root
     // over all receipts so far. The host settles the latest signed state in batches.

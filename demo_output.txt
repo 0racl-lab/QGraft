@@ -63,7 +63,7 @@ STAGE 4 - results on fresh data nobody optimised against
   determinism check: rebuild the subtractor 3 times from base + seeds
   distinct output hashes: 1  -> bit-identical
 
-  mini 'chatbot': route each prompt to the species for its operator
+  mini router: send each prompt to the species for its operator
     85-03=  base: 085 x    evolved: 078 x    (true 082)
     70-34=  base: 044 x    evolved: 047 x    (true 036)
     60-40=  base: 010 x    evolved: 010 x    (true 020)

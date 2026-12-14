@@ -1,22 +1,52 @@
 # QGraft
 
-**Evolve AI by grafting tiny seed-encoded mutations onto a home-grown ternary language model, verified the Qubic way.**
+**A Qubic-native AI specialist: it writes, checks and explains Qubic smart contracts. A home-grown ternary model, improved by miners and verified by computors, that runs on ordinary CPU nodes.**
 
-QGraft is a plan for a verifiable, paid-per-response AI inference market on Qubic, plus a working laptop prototype of its core loop (evolution and verification). The plan comes first; the prototype is in [Phase 0: the prototype](#phase-0-the-prototype).
+QGraft is not a chatbot. It knows one subject well: Qubic itself, meaning QPI contracts, the core, the docs and the ecosystem. Every improvement to it is judged by Qubic's own toolchain: does the code compile under QPI's rules, pass its tests and keep QU balanced? This README is the plan; a working laptop prototype of the core loop (evolution and verification) is in [Phase 0: the prototype](#phase-0-the-prototype).
+
+## What QGraft does
+
+| Service | For | What it gives them |
+|---|---|---|
+| **QPI coding assistant** | Contract developers | Write and fix QPI procedures, explain compile errors and QPI's rules (no `/`, `%` or `[]`; `div` and `mod`; `Array`, `HashMap`, `state.get()` and `state.mut()`) |
+| **Proposal reviewer** | Computors, shareholders | Before a vote: what a contract proposal does, what changed since the last version, and which patterns look risky |
+| **Audit helper** | Auditors, bug hunters | Checks contracts against a library of known bug patterns, with findings tied to lines of code |
+| **Docs and ecosystem answers** | Newcomers, builders | Answers from the pinned Qubic docs and code, with the source of each answer |
+
+Every answer is cheap to verify: ternary inference is integer maths, so any honest machine gives the identical answer, and a random sample is re-run by other nodes.
+
+## What QGraft is not
+
+- **Not a general chatbot.** It doesn't compete with ChatGPT and doesn't try to answer everything. A narrow, testable job is what a small model does well, and it keeps node operators out of the legal and reputational risk of hosting a general AI.
+- **Not dependent on GPUs to run or improve.** Inference and evolution run on the CPUs Qubic nodes and miners already have. The base model needs one GPU training run to bootstrap it; after that it improves on-chain, by evolution.
+- **Not dependent on outside AI.** No borrowed model weights, no tests or training data written by commercial models.
+- **Not dependent on web data or oracles.** Its knowledge comes from a pinned Qubic corpus. Oracle Machines stay an optional upgrade.
+
+## Why a specialist
+
+A general AI on Qubic would run into every objection at once: whose model is it, who judges it, why does it need GPUs and web data, and why would anyone use it instead of the big providers? A Qubic specialist answers all of them:
+
+| Objection | General chat AI | QGraft as a Qubic specialist |
+|---|---|---|
+| "It isn't Qubic's own" | Outside models and data | Home-grown ternary model, specialised in Qubic |
+| "Who decides what's better?" | Benchmarks, human or AI judges | **Qubic's toolchain decides**: compile, contract checks, behaviour tests, QU conservation |
+| "It needs GPUs" | Large float models | Small ternary model on CPU nodes |
+| "It's tainted by commercial AI" | A risk everywhere | Tests come from generators built on Qubic's own code |
+| "Why not just use the big providers?" | No good answer | They don't specialise in QPI, and they can't offer answers a contract or a computor vote can verify |
+
+The second row matters most. Evolution needs a scorer that everyone accepts, and for QPI code the scorer already exists: the compiler, `contract-verify` and contract test harnesses. That makes Aigarth-style evolution of the model credible to purists, because no judge model and no human panel decides what counts as an improvement.
 
 ## Summary
 
-Build a paid-per-response inference market as a Qubic smart contract. A home-grown ternary language model, trained by and for the Qubic community, runs on staked inference nodes, and computors verify answers by re-running a random sample. It reuses the Oracle Machine query pattern, so it needs a contract and a node type, not a core protocol change.
+Build a paid-per-answer AI service for Qubic work as a Qubic smart contract. A home-grown ternary model, trained by and for the Qubic community, runs on staked inference nodes, and computors verify answers by re-running a random sample. It reuses the Oracle Machine query pattern, so it needs a contract and a node type, not a core protocol change.
 
-- **The contract holds rules and money:** the model's hash, the evolved lineage (seed list), escrow, fees, penalties.
+- **The contract holds rules and money:** the model's hash, the evolved lineages (seed lists), escrow, fees, penalties.
 - **Inference nodes run the model:** off the tick path, asynchronously, like Oracle Machine nodes.
 - **Oracle Machines are an optional upgrade, not a requirement.** QGraft runs without them: computors confirm that a model's files download and match their hashes, and users put any outside data into the prompt, where it is hashed and checkable like any other input. Once the proposed oracles are live, shareholders can switch them on by vote. [ContentRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/content-read.md) (a file read by its SHA-256 hash) would then check model files automatically, and [HttpRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/http-read.md) (one value from an approved web API) would fetch outside data and lock its hash in *before* inference, so answers stay re-runnable. Both are proposed in [qubic-oracle-designs](https://github.com/0racl-lab/qubic-oracle-designs).
 - **Computors check:** randomised spot-check recomputation, quorum on disputes.
-- **Evolvers improve the model:** Aigarth-style seed lineages, selected on commit-reveal hidden tests, paid a royalty per use.
+- **Evolvers improve the model:** Aigarth-style seed lineages, selected on commit-reveal hidden tests generated from Qubic's own code, paid a royalty per use.
 
 Why this works on Qubic: ternary inference is integer maths, so any honest machine produces bit-identical output. That makes AI answers cheaper to verify than oracle data, which can only be cross-checked between sources, never recomputed.
-
-An optional fast track launches on Microsoft's open BitNet weights, run in Qubic's own kernels, and swaps to the home-grown model once it's ready.
 
 ## Architecture
 
@@ -28,7 +58,7 @@ Six roles, and only the contract lives on-chain. It stores hashes, seeds and bal
           ▼
  ┌─────────────────────────┐   data query    ┌──────────────────┐
  │   Inference contract    │ ──────────────▶ │ Oracle Machines  │
- │   (on-chain, in tick)   │ ◀────────────── │ (outside data)   │
+ │   (on-chain, in tick)   │ ◀────────────── │ (optional)       │
  └─────────────────────────┘  hash-locked    └──────────────────┘
      │  assign      ▲  answer   snapshot
      ▼              │  + hash
@@ -39,7 +69,7 @@ Six roles, and only the contract lives on-chain. It stores hashes, seeds and bal
  └──────────────────┘   └──────────────┘   └───────────────────┘
 ```
 
-Requests come in from the top, outside data from the right; everything below the contract runs off the tick path and reports back to it.
+Requests come in from the top, optional outside data from the right; everything below the contract runs off the tick path and reports back to it.
 
 ### What is the smart contract (SC)?
 
@@ -48,10 +78,10 @@ The **inference contract** is the only part that lives on-chain. It runs inside 
 - the **model's identity**: the hash of the approved base model plus the current champion **lineage** (the seed list this prototype evolves, a few hundred bytes)
 - **escrow**: the user's fee is locked when they ask and released only when a valid answer arrives
 - the **fee split**, **node bonds** and **slashing** rules
-- **routing rules** (which lineage answers which kind of prompt)
+- **routing rules** (which lineage answers which kind of task: writing code, reviewing a proposal, answering from the docs)
 - the **hidden-test commits** used to pick each epoch's champion lineage
 
-The model weights themselves (about 400 MB for a 2B ternary model) are far too big for contract state. They're stored as shards of up to 64 MiB ([ContentRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/content-read.md)'s file limit), distributed off-chain, and anyone can check each shard against its on-chain hash.
+The model weights themselves (about 100 MB for a 500M-parameter ternary model) are far too big for contract state. They're stored as shards of up to 64 MiB ([ContentRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/content-read.md)'s file limit), distributed off-chain, and anyone can check each shard against its on-chain hash.
 
 ### What is an oracle here?
 
@@ -59,7 +89,7 @@ An **oracle** brings in facts from outside the chain that nobody on-chain can co
 
 In QGraft, oracles do **not** run the AI. Their job is narrower:
 
-- If a prompt needs outside data ("summarise today's QU price action"), the contract first asks an Oracle Machine.
+- If a task needs live outside data (for example a value from an external API that a contract under review depends on), the contract first asks an Oracle Machine.
 - The oracle's reply is **hashed and locked in** before inference starts.
 - The model's input becomes `prompt + model hash + lineage + oracle snapshot`, all fixed, so the answer can still be re-run exactly.
 
@@ -76,7 +106,7 @@ A **node** is a machine that does work for the network. Four kinds take part:
 
 | Node | Runs | Proves honesty by | Paid by |
 |---|---|---|---|
-| **Inference node** | The approved ternary model on a CPU, answering assigned prompts | Posting a bond that is slashed if a spot-check fails | Its share of each fee |
+| **Inference node** | The approved ternary model on a CPU, answering assigned tasks | Posting a bond that is slashed if a spot-check fails | Its share of each fee |
 | **Computor** | Qubic consensus, the contract code, and spot-check re-runs | Quorum: 451 of 676 must agree | Verification share of fees |
 | **Oracle Machine node** | External data fetches (run by computor operators) | Quorum of identical replies | Computor revenue score (oracle fees are burned) |
 | **Evolver (miner)** | Evolution search: tries seeds, submits improved lineages | Computors rebuild and re-score every claim against hidden tests | Royalty each time its seeds are used |
@@ -90,7 +120,7 @@ These are design decisions still to settle, with the current leaning:
   - *A separate staked node set (leaning):* anyone with a CPU and a bond can join; computors only check. This keeps consensus lean and needs only a contract, not a core protocol change, mirroring how Oracle Machines sit beside the core.
 - **Should inference reuse Oracle Machine plumbing or get its own node type?** Reusing the existing query, reply and reveal flow is faster to build; a dedicated node type is cleaner long-term.
 - **How much checking?** Cheating must lose money on average, which sets the slash size against the check rate. See [Verification and penalties](#verification-and-penalties).
-- **Which base model?** Home-grown (planned), an optional BitNet fast track, or long-term growing it with Aigarth. See [Model lifecycle](#model-lifecycle).
+- **How big a base model?** 125M to prove the pipeline, about 500M for the first real specialist; larger only if demand justifies it. See [Model lifecycle](#model-lifecycle).
 - **Who writes the hidden tests?** Whoever writes the tests steers the model. See [Governance and safety](#governance-and-safety).
 
 ## Smart contract sketch
@@ -103,7 +133,7 @@ The current version is **v7**. Its rules were exercised end to end in [qgraft-si
 |---|---|---|
 | Model registry | `ProposeModel`, `ReportShard`, `WithdrawProposal` + optional [ContentRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/content-read.md) callback | Register a model as up to 32 shard hashes (each ≤ 64 MiB), its certified integer engine, licence and optional creator royalty; computors (or [ContentRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/content-read.md), once switched on) confirm every shard is retrievable; a shareholder vote activates it. Many models can be active. One random shard of one active model is re-checked each epoch, paid from the dividend and verifier pools. A proposal that never goes live can be withdrawn after two epochs. |
 | Operators and nodes | `RegisterOperator`, `RegisterNode`, `SetHosting`, `SetCapacity`, `ExitNode` | Register once as an operator with a bond, then add nodes under it, each with its own bond; choose which models to host and the ask per 1,000 output tokens for each; cap concurrent sessions (default 6); leave, even after a suspension, with the bond returned to the operator only after open sessions are closed and every answer could still be checked. A node is suspended only when its bond falls below half the minimum |
-| Sessions (chat) | `OpenSession`, `SettleBatch`, `RevealReceipt`, `ExpireSample`, `CloseSession`, `FinalizeSession` | One transaction opens a session with a budget and a random node (optionally skipping a node, such as the one a user just failed over from); queries then run off-chain with user-signed receipts; the node settles the latest signed state in batches; sampled receipts are revealed with Merkle proofs and checked; unused budget is refunded on close (see [Routing and scaling](#routing-and-scaling)) |
+| Sessions | `OpenSession`, `SettleBatch`, `RevealReceipt`, `ExpireSample`, `CloseSession`, `FinalizeSession` | One transaction opens a session with a budget and a random node (optionally skipping a node, such as the one a user just failed over from); queries then run off-chain with user-signed receipts; the node settles the latest signed state in batches; sampled receipts are revealed with Merkle proofs and checked; unused budget is refunded on close (see [Routing and scaling](#routing-and-scaling)) |
 | Single requests | `RequestInference` + optional [HttpRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/http-read.md) callback, `SubmitAnswer`, `ExpireRequest` | One-off queries, and the path for queries that need an [HttpRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/http-read.md) snapshot locked into the input; the requester pays the node's ask for tokens actually produced and gets the rest of the escrow back |
 | Checking | `PeerCheck`, `ReassignPeer`, `AttestCheck` | One check record per sampled answer, from either path. It is re-run first by another node hosting the same model; agreement pays the peer. A silent peer pays a small penalty and is replaced once before computors step in. A mismatch goes to a 451-computor quorum, which slashes whoever was wrong (a lying peer with the same minimum as a cheating server); a peer that catches a cheat earns half the slash. If all four vote slots fill up, the weakest candidate is replaced, so a few junk votes can't block a decision |
 | Evolution | `CommitHiddenTests`, `SubmitLineage`, `RevealHiddenTests`, `AttestChampion`, `AttestEvolution` | Quorum commit to hidden tests; miners submit seed extensions with a deposit; reveal; computors attest the champion's and every submission's score on the same tests; at epoch end the best verified submission that beats the champion is grafted on |
@@ -126,7 +156,7 @@ At epoch end the contract pays royalties per live seed, returns honest miners' d
 
 ## Request flow
 
-This is the single-request path, used for one-off queries and for queries that need an oracle snapshot. Ongoing chat uses sessions instead, which keep almost all of this off-chain; see [Routing and scaling](#routing-and-scaling).
+This is the single-request path, used for one-off tasks (a contract proposal review called by an app or another contract, for example) and for tasks that need an oracle snapshot. Ongoing work, such as a coding session in an editor, uses sessions instead, which keep almost all of this off-chain; see [Routing and scaling](#routing-and-scaling).
 
 One request runs in seven steps. The answer is usable at step 5; checking happens afterwards and only punishes, it never delays.
 
@@ -140,7 +170,7 @@ One request runs in seven steps. The answer is usable at step 5; checking happen
 
 ## Routing and scaling
 
-Queries are routed so the network never carries chat traffic. The chain sees money and proofs; prompts and answers go directly between the user and the node serving them.
+Queries are routed so the network never carries prompts or answers. The chain sees money and proofs; prompts and answers go directly between the user and the node serving them.
 
 All of this can be tried on a laptop with **[qgraft-sim](https://github.com/0racl-lab/qgraft-sim)**. It is a stepped simulation of the whole design, built on a Python copy of the contract, and it runs up to 600 nodes, with failover, cheaters and live HTTP nodes. It reports throughput, latency and on-chain load, and it has already found issues in the contract sketch that are listed there with proposed fixes.
 
@@ -154,7 +184,7 @@ All of this can be tried on a laptop with **[qgraft-sim](https://github.com/0rac
 ### Sessions
 
 1. **Open (one transaction).** The user locks a budget with `OpenSession`. Tick entropy picks one node among those serving the model, at or below the user's price, with a free session slot. The node's ask is fixed for the session.
-2. **Chat (no transactions).** Each query goes straight to the node. Each answer comes back with a receipt leaf: input hash, output commitment and token count. After each answer the user signs the new **receipt state**: receipt count, cumulative tokens, and a Merkle root over all receipts so far. The client does this automatically.
+2. **Work (no transactions).** Each query goes straight to the node. Each answer comes back with a receipt leaf: input hash, output commitment and token count. After each answer the user signs the new **receipt state**: receipt count, cumulative tokens, and a Merkle root over all receipts so far. The client does this automatically.
 3. **Settle (one transaction per batch).** The node submits the latest signed state with `SettleBatch`. The contract checks the user's signature, so the node can't invent receipts or inflate tokens, pays the new tokens at the session's ask, and samples up to four receipts from the batch.
 4. **Check by sampling.** The node reveals each sampled receipt with a Merkle proof (`RevealReceipt`). It then becomes a check: re-run by a peer hosting the same model, with computors only on disputes. A node that can't reveal a sampled receipt in time is slashed (`ExpireSample`).
 5. **Close.** The node can close at once. The user, or anyone after expiry, starts a short grace period so the node can settle its last receipts; `FinalizeSession` then refunds the unused budget.
@@ -164,11 +194,11 @@ On-chain load grows with sessions and batches, not with the number of queries: a
 ### Supporting pieces
 
 - **Discovery through Bob nodes.** Apps read nodes, models, prices and capacity from the contract through Bob's JSON-RPC, and follow session events through its WebSocket subscriptions. Query traffic never touches Lite nodes or computors.
-- **Optional gateways.** A gateway offers an OpenAI-compatible API (the `/v1/chat/completions` format most AI apps and tools already use), so an existing app can switch to QGraft by changing its server address and API key. Behind that API the gateway opens sessions, forwards each prompt to the session's node, streams the answer back, and handles receipts and settlement. A gateway can't fake the node's work without it being detectable: every answer is tied to the node's commitment, which can be spot-checked on-chain. But users do trust a gateway, much as they would any API provider: it sees their prompts, and an app that doesn't compare answers with their commitments has to trust it to relay them faithfully. There are two kinds:
+- **Optional gateways.** A gateway offers an OpenAI-compatible API (the `/v1/chat/completions` format most editors, coding tools and AI apps already use), so an existing editor plugin or tool can use QGraft by changing its server address and API key. Behind that API the gateway opens sessions, forwards each prompt to the session's node, streams the answer back, and handles receipts and settlement. A gateway can't fake the node's work without it being detectable: every answer is tied to the node's commitment, which can be spot-checked on-chain. But users do trust a gateway, much as they would any API provider: it sees their prompts, and an app that doesn't compare answers with their commitments has to trust it to relay them faithfully. There are two kinds:
     - **Custodial:** the user prepays the gateway, which runs sessions and signs receipts for them. Works with existing apps unchanged, but the gateway controls the budget.
     - **Non-custodial:** the user's own wallet signs the receipts and the gateway only relays and translates formats. Less trust, but the app needs a QGraft-aware client library.
 - **Capacity limits.** Each node sets how many concurrent sessions it accepts (`SetCapacity`), and sessions are only assigned to nodes with room. No node is flooded, and its Lite-node duties stay safe.
-- **Caching.** Answers are deterministic: the same prompt on the same model and lineage always gives the same answer. Gateways can cache popular public queries, such as documentation questions, and serve them instantly. Public tier only, since cached prompts are not private.
+- **Caching.** Answers are deterministic: the same prompt on the same model and lineage always gives the same answer. Gateways can cache popular public queries, such as common docs questions or reviews of a published proposal, and serve them instantly. Public tier only, since cached prompts are not private.
 - **Failover.** If a node goes quiet, the user closes the session, gets the unused budget back after the grace period, and opens a new one with a fresh node. Answers already received keep their signed receipts.
 
 Opening a session waits a few seconds for tick finality. After that, every query is a direct connection, and the network does almost no per-query work.
@@ -217,10 +247,10 @@ Oracle fees are not part of the split. When a request needs an Oracle Machine sn
 
 ## Model marketplace
 
-QGraft is not tied to one model. Many approved models can be live at once, node operators choose which to host, and users choose which to buy. The home-grown model is one competitor among several, and the market can launch on certified outside models while it trains.
+QGraft is not tied to one model. Several approved specialist models can be live at once (for example the QPI coder and a smaller docs model), node operators choose which to host, and users choose which to buy. All of them are Qubic specialists; the market isn't a route for general-purpose models.
 
 - **Approved models.** Each model is registered by its shard hashes, licence and a certified integer reference engine, then activated by shareholder vote. Only licences that allow commercial hosting are accepted, such as MIT or Apache 2.0.
-- **Nodes set prices.** A node declares which models it hosts and its ask per 1,000 output tokens for each. A Lite-class CPU might host the home-grown model and a BitNet port; a GPU machine might add a much larger model.
+- **Nodes set prices.** A node declares which models it hosts and its ask per 1,000 output tokens for each. A Lite-class CPU can host the QPI coder and the docs model side by side.
 - **Users pick a model and a price ceiling.** The contract picks a node at random among those at or below the ceiling, so users and nodes can't collude, and charges the node's ask for the tokens actually produced.
 - **Tokens are verified too.** The committed output covers the answer and its token count, so spot-checks confirm billing as well as the answer.
 - **Creators can earn.** Each model can carry a creator royalty of up to 10% of each fee, paid to whoever trained it: the home-grown model's curators and trainers, or an outside creator.
@@ -230,10 +260,10 @@ QGraft is not tied to one model. Many approved models can be live at once, node 
 
 | Class | What qualifies | How it's checked | Market |
 |---|---|---|---|
-| Verified | Models with a certified integer engine: the home-grown model, integer ports of BitNet or Bonsai | Spot re-runs by peers, computor disputes, slashing | Full market: escrow, bonds, royalties |
+| Verified | Models with a certified integer engine: the home-grown specialists, and in principle integer ports of open ternary models | Spot re-runs by peers, computor disputes, slashing | Full market: escrow, bonds, royalties |
 | Unverified | Models that can't run deterministically | Reputation only | Not allowed at launch |
 
-Outside 1-bit and ternary models are natural candidates: BitNet b1.58 (MIT) and PrismML's Bonsai family (Apache 2.0, binary weights with group scaling, 8B in about 1.15 GB). Both ship with floating-point software, so each needs a Qubic integer port with conformance tests before it can join the verified market. That is the same work as the BitNet fast track.
+Outside open 1-bit and ternary models, such as BitNet b1.58 (MIT) or PrismML's Bonsai family (Apache 2.0), could technically join through a certified integer port. They're not part of the plan: the point of QGraft is a model Qubic builds and owns, and outside models would bring back the objections a specialist avoids.
 
 ### Trade-offs
 
@@ -245,8 +275,8 @@ Outside 1-bit and ternary models are natural candidates: BitNet b1.58 (MIT) and 
 
 Qubic trains its own ternary base model once, with gradients; evolution adapts it on-chain every epoch. No outside model weights or code are used. The contract only ever stores hashes and seeds.
 
-- **Base model.** A Qubic-native ternary model, trained from scratch on open datasets with the community's own code, is proposed by hash and approved by computor vote. At 2B parameters it packs to about 400 MB. Weights are distributed off-chain (torrent/IPFS style) and checked against the hash.
-- **Lineages.** Each specialist lineage (maths, code, Qubic contracts, general chat) is the base hash plus an ordered seed list. Each seed expands to a few trit flips. In the prototype, 77 seeds changed 162 weights in 616 bytes.
+- **Base model.** A Qubic-native ternary model, trained from scratch on open code and the Qubic corpus (see [Training data](#training-data)), is proposed by hash and approved by computor vote. At 500M parameters it packs to about 100 MB. Weights are distributed off-chain (torrent/IPFS style) and checked against the hash.
+- **Lineages.** Each skill lineage (writing QPI procedures, reviewing contracts, answering from the docs) is the base hash plus an ordered seed list. Each seed expands to a few trit flips. In the prototype, 77 seeds changed 162 weights in 616 bytes.
 - **Evolution epoch.** Computors commit to a hidden test secret, miners submit seed extensions with claimed practice scores, the secret is revealed, and computors rebuild, re-score and agree by quorum. The best verified lineage replaces the champion only if it beats it on the hidden set and passes the guard and safety tests.
 - **Routing.** A small router picks the lineage for each prompt. Start with a fixed rule set; evolve the router once lineages exist.
 - **Base model upgrades.** A new base resets all lineages (seeds only apply to the base they were mined on), so upgrades are rare, voted, and announced an epoch ahead. Evolver royalties on the old lineages taper over a fixed number of epochs.
@@ -258,23 +288,16 @@ Ternary weights (-1, 0, +1) are a published, open technique: ternary networks ap
 | Size | Training tokens | Rough GPU-hours | Role |
 |---|---|---|---|
 | 125M | 50B | under 200 | Testnet model, proves the pipeline |
-| 500M | 300B | about 1,000 | First mainnet model, narrow tasks |
-| 2B | 2T | about 25,000 | General-purpose model |
+| 500M | 300B | about 1,000 | First mainnet specialist: QPI coder and reviewer |
+| 1B | 600B | about 4,000 | Only if demand and results justify it |
 
-GPU-hours are approximate, from the standard 6 x parameters x tokens estimate on H100-class GPUs at about 40% utilisation. Training needs GPUs because Qubic miners' CPUs suit inference and evolution, not pretraining. Funding fits a Computor Controlled Fund proposal, with the training code, data list and final weight hash published so anyone can reproduce the model.
+GPU-hours are approximate, from the standard 6 x parameters x tokens estimate on H100-class GPUs at about 40% utilisation. This one-off bootstrap is the only step that needs GPUs: Qubic miners' CPUs suit inference and evolution, not pretraining. Any GPUs will do (a university cluster, a cloud, or [QRig](https://github.com/0racl-lab/qrig) if it exists by then), and funding fits a Computor Controlled Fund proposal, with the training code, data list and final weight hash published so anyone can reproduce the model. Everything after the bootstrap happens on Qubic.
 
 The long-term pure route is growing the base itself through Aigarth/Neuraxon. That is unproven for language, so it runs as a research track beside the gradient-trained model rather than blocking the market.
 
-### Optional fast track: launch on BitNet, swap later
+### Development stand-ins, not a launch option
 
-If speed matters more than purity, the market can launch on Microsoft's open BitNet b1.58 2B4T weights and switch to the home-grown model once it's trained. It's a 2B ternary model trained on 4T tokens, so it skips the training run and the funding step for the first release.
-
-- **Only the weights are borrowed.** Load them into Qubic's own integer-only kernels instead of bitnet.cpp. Its reference stack uses floating point in places (normalisation, attention, activation scaling), so outputs can differ across hardware. Re-implemented in integers, outputs may shift slightly from the original but become bit-identical everywhere, which is what verification needs.
-- **Licence.** The weights are published under an MIT licence; confirm the current terms before launch.
-- **Planned exit.** The BitNet base is marked temporary from day one. When the home-grown model passes the same gates, computors vote the swap and BitNet lineages are retired.
-- **What it costs.** Seeds mined on BitNet don't carry over to the new base, so early evolver royalties taper at the swap. The community story is weaker while a Microsoft model is live, which is the main political cost.
-
-On the roadmap, the fast track merges Phase 1's model work into the spec work: Phase 2 testnet can start once the integer kernels run BitNet's weights bit-identically. The 125M and 500M home-grown models then train in parallel and replace it in Phase 3 or 4.
+Earlier drafts allowed launching on Microsoft's BitNet weights and swapping later. That's dropped: launching on an outside model undermines the whole point. Open ternary weights such as BitNet b1.58 (MIT) can still be used privately during development, to test the integer kernels and the node software before the 125M home-grown model exists. They are never proposed to the contract.
 
 ## Miners
 
@@ -349,16 +372,19 @@ Because the questions are new every epoch, miners can only get better at the und
 
 ### Kinds of generators
 
+Every generator is built on Qubic's own code and tools:
+
 | Kind | Example tasks | How answers are checked |
 |---|---|---|
-| Exact answers | Arithmetic, unit conversions, logic puzzles, date maths | Compare with the computed answer |
-| Code with unit tests | Small functions with hidden test cases | Run the tests in a sandbox |
-| Qubic contracts | Write or fix a QPI procedure against a spec | Compile and run a contract test harness |
-| Structured extraction | Turn oracle data or documents into fixed fields | Compare fields exactly |
-| Safety | Requests the model must refuse or handle carefully | Fixed refusal and handling rules |
-| Guard | Skills a lineage must not lose while specialising | The other kinds, at a minimum pass rate |
+| QPI procedures | Write a procedure from a spec: inputs, outputs, state changes, fees | Compile under QPI's rules, run `contract-verify`, run behaviour tests on a mock QPI, check QU is conserved |
+| Contract fixes | Repair a contract that breaks a QPI rule or fails a test | The same checks, plus a scan for forbidden operators |
+| Contract review | Find the planted bug in a contract, drawn from a library of real bug patterns (overflow, missing refund, unchecked caller, state left half-updated) | The answer names the bug's kind and location; compared exactly |
+| Docs answers | Questions generated from the pinned docs, each with its answer span | The answer's fields and source match exactly |
+| Core facts | Constants, procedure IDs, fees and limits taken from pinned core code | Compared with the value in the code |
+| Safety | Requests to write drainers, backdoors or exploits for live contracts | Fixed handling rules: explain the risk and decline the exploit |
+| Guard | Basic programming skills a lineage must not lose while specialising | Small functions with unit tests, at a minimum pass rate |
 
-Open-ended chat quality is the hard case: it needs a judge, and a judge model brings back the trust problem. QGraft starts with tasks that have objectively checkable answers and adds judged tasks only once there is a trusted, deterministic way to score them.
+Free-form explanation is the hard case: it needs a judge, and a judge model brings back the trust problem. QGraft keeps answers structured where it can (a verdict, a bug kind, a line number, a source) so they can be checked exactly, and adds judged tasks only once there is a trusted, deterministic way to score them.
 
 ### Where human work is still needed
 
@@ -367,7 +393,7 @@ Open-ended chat quality is the hard case: it needs a judge, and a judge model br
 - **Checking that generators measure what matters**, since anything that is scored gets gamed. Generators are reviewed, versioned and retired when they stop being useful.
 - **Judging challenges** when someone shows a generator produces wrong or unfair tasks.
 
-That work is done by **staked test providers**, who post a bond, are approved by vote, and are paid each time their generator is used for an epoch. In practice that means the community: developers adding Qubic contract tasks, educators adding maths, security people adding safety tests.
+That work is done by **staked test providers**, who post a bond, are approved by vote, and are paid each time their generator is used for an epoch. In practice that means the community: contract developers adding QPI tasks, auditors adding bug patterns (a natural fit with an audit-bounty contract such as QShield), and doc writers adding docs questions.
 
 ### Sources to avoid or treat carefully
 
@@ -391,7 +417,7 @@ Computors vote on the slow, high-stakes choices; everything that happens per epo
 
 **Keeping the tests honest.** Tests come from several independent, staked providers' generators (see [Tests and generators](#tests-and-generators)). Each epoch's set is commit-reveal and retired after one use. Anyone can challenge a broken or biased test with a deposit.
 
-**Content and legal exposure.** Node operators are identifiable people in real jurisdictions. Only quorum-approved model hashes may run. A safety filter runs inside the deterministic pipeline, so it is verified like everything else. Safety tests are part of every champion selection, so evolution cannot quietly remove refusals. Nodes may declare categories they won't serve each epoch.
+**Content and legal exposure.** Node operators are identifiable people in real jurisdictions, which is one reason QGraft is a narrow specialist rather than a general AI: its domain is Qubic code and docs, not open-ended conversation. Only quorum-approved model hashes may run. A safety filter runs inside the deterministic pipeline, so it is verified like everything else. Safety tests are part of every champion selection, so evolution cannot quietly remove refusals. Nodes may declare categories they won't serve each epoch.
 
 ## Privacy tiers
 
@@ -403,6 +429,8 @@ Checking answers by re-running them means checkers see the prompt, so users choo
 | Confidential | Hardware enclave nodes | Near normal | Chip vendor, in theory |
 | Private | Prompt split across 3 nodes (multi-party computation) | Roughly 10–100x slower (estimate) | Nobody, unless all 3 collude |
 | Local | User runs the model themselves: one-off download, then seed-only updates | Their own hardware | Nobody |
+
+Developers working on unreleased contracts, or auditors on undisclosed bugs, should use the Local or Confidential tier: on the Public tier, checkers see the code.
 
 Ternary integer models suit the Private tier unusually well: with public weights of -1, 0 or +1, most of the work is additions each node can do on its own share without talking to the others.
 
@@ -428,7 +456,7 @@ For most users, retrieval plus a light fine-tune is the right combination: small
 **What the network adds**
 
 - **Provenance:** commit the model's hash on-chain, then prove later which exact model produced an answer without revealing it.
-- **Training compute:** rent GPUs through the [GPU rental market](#gpu-rental-market-idea), or use your own hardware or a confidential tier for sensitive data.
+- **Training compute:** your own hardware, any cloud, or [QRig](https://github.com/0racl-lab/qrig), a separate GPU-rental idea; a confidential tier for sensitive data.
 - **A market for specialist models:** owners can sell access to a private model through the Confidential tier without handing the model over.
 
 Data-protection law applies to anything trained on personal or client data (in the UK, UK GDPR). Running Local or in an enclave is the simplest way to stay compliant.
@@ -440,16 +468,16 @@ The technology works in principle; the real test is whether people will host the
 | Role | What they do | How they're rewarded |
 |---|---|---|
 | Node operators | Host the model, answer requests | Guardians bonus or grant at first, then the node share of fees |
-| Users and apps | Pay for verified answers | Answers nobody can fake, with no account and no single company behind them |
-| Data curators | Build and clean the open training corpus and the Qubic dataset | Bounties per accepted dataset, plus a share of base-model royalties |
+| Users | Contract developers, computors, auditors, newcomers | Verified answers about Qubic, with no account and no single company behind them |
+| Data curators | Build and clean the open code corpus and the Qubic corpus | Bounties per accepted dataset, plus a share of base-model royalties |
 | Model trainers | Write the training code and run the training | Milestone grants, plus a share of base-model royalties |
 | Evolvers | Improve the model through seed lineages | Royalties each time their seeds are used |
-| Test and eval providers | Write hidden tests and public benchmarks | Paid per test set used; reputation |
-| Builders | Make apps on top: bots, contract assistants, oracle agents | A cheap, verifiable AI backend native to Qubic |
+| Test providers | Write QPI task generators and bug-pattern libraries | Paid per epoch their generator is used; reputation |
+| Builders | Editor plugins, proposal dashboards for computors, wallet and explorer helpers | A cheap, verifiable AI backend native to Qubic |
 
 ### Will operators host?
 
-Yes, if hosting pays more than it costs, needs no extra work, can't hurt their Guardians rewards and doesn't expose them legally. The small ternary model adds almost no cost to a machine already running a Bob or Lite node, and Bob nodes are the larger, steadier pool to start with. The legal side is the hidden blocker: operators won't host a general chatbot under their name, so the market starts with narrow, public, testable tasks, approved models only, a verified safety filter and a per-category opt-out. The [Network Guardians pilot](guardians-pilot/README.md) tests the hosting side first.
+Yes, if hosting pays more than it costs, needs no extra work, can't hurt their Guardians rewards and doesn't expose them legally. The small ternary model adds almost no cost to a machine already running a Bob or Lite node, and Bob nodes are the larger, steadier pool to start with. The legal side is the hidden blocker: operators won't host a general chatbot under their name. QGraft isn't one: it answers questions about Qubic code and docs, with approved models only, a verified safety filter and a per-category opt-out. The [Network Guardians pilot](guardians-pilot/README.md) tests the hosting side first.
 
 ### Operator modes: host or train
 
@@ -461,29 +489,38 @@ Operators choose what their node contributes. One sidecar runs every mode they s
 | Evolve | Searches seed mutations to improve the model | Yes, tiny bandwidth | Computors rebuild from seeds and score on hidden tests | Royalties when seeds are used |
 | Prep | Cleans, deduplicates, filters and tokenizes open datasets into training shards | Yes, very parallel | Deterministic: the same input gives the same shard hash, so samples are re-run | Data bounties or grant budget |
 | Evaluate | Runs benchmarks and hidden tests on new checkpoints | Yes | The same job goes to 2–3 nodes; results must match | Per completed job |
-| GPU train (optional tier) | Takes part in gradient training, or rents GPUs out through the [GPU rental market](#gpu-rental-market-idea) | Only operators with GPUs | Weaker: staked, judged by whether checkpoints improve; not bit-identical | Milestone grants or rental income |
+| GPU train (optional, off-network) | Takes part in the one-off base-model training | Only operators with GPUs | Weaker: staked, judged by whether checkpoints improve; not bit-identical | Milestone grants |
 
 The Guardians pilot launches with Host and Prep, the two easiest to verify; the [pilot kit](guardians-pilot/README.md) already includes both. Gradient training stays centralised and milestone-funded at first, because verified decentralised gradient training is still an open research problem.
 
-### Training with Hugging Face data
+### Training data
 
-Prep-mode nodes turn open Hugging Face datasets into verified training shards; GPU trainers then train on those shards. Every step is pinned by hash, so anyone can rebuild the training set and check it.
+The specialist needs two layers of data. General code teaches it to program at all; the Qubic corpus makes it Qubic's.
 
-1. **Tokenizer.** Train the project's tokenizer once on a sample of the chosen datasets, and publish it by hash.
-2. **Data manifest.** List each dataset (for example FineWeb-Edu and a licence-filtered code set) pinned to an exact Hub revision, with every file and its SHA-256, which the Hub already records. Publish the manifest and pin its hash on-chain; [ContentRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/content-read.md) can check it once that oracle is live.
-3. **Jobs.** Split the files into Prep jobs: dataset, revision, file and row range.
-4. **Prep.** A node downloads its file at the pinned revision, checks the file hash, runs the deterministic pipeline (normalise, filter, deduplicate, tokenize), publishes the shard (IPFS or mirrors) and reports its hash. A sample of jobs is re-run by other nodes.
+| Layer | What | Size | Licence rule |
+|---|---|---|---|
+| **General code** | Permissively licensed source code (for example a licence-filtered subset of The Stack v2), with some educational text so it can explain | Most of the tokens | Permissive licences only, recorded per file |
+| **Qubic corpus** | Qubic docs, QPI headers and examples, deployed contracts, contract proposals, oracle interfaces, plus QPI tasks with tests | Small, a few hundred MB at most, but the part that defines the model | Each source's own licence; see below |
+
+**Licence check before training.** The [qubic/core](https://github.com/qubic/core) repository is under the Anti-Military License, with some included code under MIT. Its terms need reading, and ideally a yes from the core team, before core code goes into training. A public blessing from the core team also matters politically.
+
+**How the data is pinned.** Prep-mode nodes turn the sources into verified training shards; every step is pinned by hash, so anyone can rebuild the training set and check it.
+
+1. **Tokenizer.** Train the project's tokenizer once on a sample, including plenty of C++ and QPI, and publish it by hash.
+2. **Data manifest.** List every source pinned to an exact revision (a Hugging Face dataset revision, a git commit for Qubic repositories), with every file and its SHA-256. Publish the manifest and pin its hash on-chain; [ContentRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/content-read.md) can check it once that oracle is live.
+3. **Jobs.** Split the files into Prep jobs: source, revision, file and row range.
+4. **Prep.** A node downloads its file at the pinned revision, checks the file hash, runs the deterministic pipeline (normalise, filter, deduplicate, tokenize), publishes the shard and reports its hash. A sample of jobs is re-run by other nodes.
 5. **Shard manifest.** The ordered list of verified shard hashes is the training set, published so anyone can reproduce it.
-6. **Training.** GPU trainers stream shards by hash into the PyTorch training run, publish each checkpoint by hash, Evaluate-mode nodes score the checkpoints, and milestone escrow releases funding.
+6. **Training.** GPU trainers stream shards by hash into the training run, publish each checkpoint by hash, Evaluate-mode nodes score checkpoints on the QPI generators, and milestone escrow releases funding.
 
-Dataset licences and the Hub's usage limits apply throughout; mirrors of the pinned files spread the download load.
+Dataset licences and usage limits apply throughout; mirrors of the pinned files spread the download load.
 
 ### Building the home-grown model
 
 The model is built in the open, from open data, and the people who build it share in its success.
 
-- **Open data only.** Pretraining uses permissively licensed public datasets: educational web text (such as FineWeb-Edu), licence-filtered code (such as The Stack v2), maths and reference text. Instruction tuning uses open instruction sets, never data generated by commercial models whose terms forbid it. The exact dataset list and versions are published with the weights.
-- **A Qubic dataset.** Curators assemble Qubic docs, core code, QPI contracts and oracle interfaces, plus Qubic contract tasks with unit tests. It is small next to pretraining data but it makes the model Qubic's own, and it feeds the hidden tests the evolution loop uses.
+- **Open data only.** Pretraining uses permissively licensed public code and some educational text. Instruction tuning uses QPI tasks from the generators and open instruction sets, never data generated by commercial models. The exact dataset list and versions are published with the weights.
+- **The Qubic corpus.** Curators assemble Qubic docs, QPI contracts, proposals and oracle interfaces (core code once its licence allows), plus QPI tasks with tests. It is small next to the general code, but it is what makes the model Qubic's own, and it feeds the generators the evolution loop uses.
 - **Data bounties.** Each contribution is a dataset manifest (sources, licences, hashes), checked for licence compliance and duplicates and pinned with [ContentRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/content-read.md). Accepted datasets earn a bounty.
 - **Milestone-funded training.** A Computor Controlled Fund proposal funds training in milestones: training code, the 125M checkpoint, determinism results, the 500M checkpoint. Each milestone is a published file hash, so a milestone escrow contract can release funds when [ContentRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/content-read.md) confirms the deliverable.
 - **Base-model royalties.** A small share of the evolver royalty pool goes to the curators and trainers of the active base model, so building the foundation pays over time, not once.
@@ -491,7 +528,16 @@ The model is built in the open, from open data, and the people who build it shar
 
 ### Creating demand
 
-Qubic is the first customer. Early tasks are ones that need verifiable AI and suit a small model: checking and summarising QPI contracts and proposals for computors, turning oracle data into structured fields, a developer docs assistant, and agents acting inside contracts where a trustworthy answer matters. The pitch is not a rival to general chatbots but AI answers a smart contract can trust, which centralised providers structurally can't offer.
+Qubic is the customer, and the demand is concrete:
+
+- **Contract developers** write QPI by hand today, with rules general AI tools often get wrong.
+- **Computors** vote on contract proposals most of them can't read line by line. A verifiable "what does this proposal do, and what looks risky" is worth paying for before every vote.
+- **Auditors and bounty hunters** need fast first passes over many contracts.
+- **Newcomers** need answers from the docs without waiting on Discord.
+
+The pitch is not a rival to general chatbots but the one AI that specialises in Qubic, whose answers a contract or a computor vote can verify. Centralised providers structurally can't offer that.
+
+The market is small: hundreds of developers, not millions. Fees alone won't pay well at first, so QGraft should be funded as ecosystem infrastructure (a CCF grant for the bootstrap and early operation), with fees growing alongside the ecosystem.
 
 ### Bootstrapping in three stages
 
@@ -501,81 +547,39 @@ Qubic is the first customer. Early tasks are ones that need verifiable AI and su
 
 The guiding rule from other decentralised compute networks: pay for verified useful work, never for loosely measured participation, because rewards that can be farmed attract farming instead of quality.
 
-## GPU rental market (idea)
+## GPU work lives elsewhere: QRig
 
-This is now its own project: **[QRig](https://github.com/0racl-lab/qrig)**, a separate Qubic contract with a working reference for its proof-of-service challenge. The summary below is the original idea; QRig's README has the full design.
-
-QRig also sketches **job templates**: ready-made images, published by hash, for QGraft's own GPU work. *Train* (nanoGPT + TPA + flash-linear-attention + lm-evaluation-harness, all MIT, plus QGraft's ternary layer) runs architecture bake-offs; *Env-build* ([Skill2Env](https://github.com/NVlabs/Skill2Env)) turns Qubic coding skills into tested tasks for training the coder model; *Rollout / serve* (vLLM with [FlashSampling](https://github.com/FlashSampling/FlashSampling)) speeds up RL sampling. Outputs come back by hash for Evaluate nodes to check. See [QRig's job templates](https://github.com/0racl-lab/qrig#job-templates).
-
-Training needs GPUs, and most node operators don't have them. A GPU rental market on Qubic would let anyone with GPUs rent them out for QU, with escrow, bonds and on-chain settlement. QGraft's training work would be its first customer, but any renter could use it.
-
-### How it would work
-
-1. **List.** A provider registers a machine: GPU model, count, memory, region and price per hour in QU, and posts a bond.
-2. **Book.** A renter books hours. The QU is locked in escrow in the contract, and the provider sends access details (an SSH or container endpoint) off-chain, encrypted to the renter's key. Only hashes go on-chain.
-3. **Run.** The renter uses the machine like any cloud GPU: training, fine-tuning, evaluation, rendering.
-4. **Prove service.** At random times during the rental, a checker sends the machine a short **challenge job**: an integer GPU calculation whose correct result hash is known in advance, run alongside the renter's work. A correct answer in time shows the machine is up and has roughly the GPU it claims. This is the same verify-by-recomputation idea as Host and Prep modes, applied to GPUs.
-5. **Settle.** Escrow pays the provider hour by hour for every hour whose challenges passed. Failed or missed challenges refund the renter for that hour and cost the provider part of its bond. A small protocol fee is burned.
-6. **Reputation.** Hours served, challenge pass rate and disputes build a public track record, which renters can filter on.
-
-### Smart contract pieces
-
-| Procedure | What it does |
-|---|---|
-| `ListMachine` / `UpdateMachine` / `Delist` | Register a machine and its price, post or withdraw the bond |
-| `Book` | Lock QU for a number of hours with a chosen machine |
-| `PostChallengeResult` | Checkers attest pass or fail for a challenge job |
-| `SettleHour` | Release one hour's payment, or refund it after a failed challenge |
-| `Dispute` | Renter flags a problem with a deposit; challenge evidence decides it |
-| `EndRental` | Close early: unused hours refunded, provider paid for hours served |
-
-Prices can be quoted in USD or GBP for convenience using the Price oracle and the FX rates from [HttpRead](https://github.com/0racl-lab/qubic-oracle-designs/blob/main/designs/http-read.md), while payment stays in QU.
-
-### How it connects to QGraft
-
-- **Training bounties** and **milestone-funded training** rent their GPUs here, paying in QU, so money spent on the model stays in the Qubic economy.
-- **GPU owners** can rent out idle hours, join training bounties themselves, or run Evaluate jobs.
-- **Demand from day one:** the home-grown model's training runs give providers a first customer before the market has outside renters.
-
-### Hard parts
-
-- **Proving the GPU is real.** Challenge jobs catch machines that are offline or far weaker than claimed. They can't prove that every hour the renter got the GPU's full attention. Bonds, reputation and disputes cover the gap.
-- **Renter data on someone else's machine.** As with any cloud, the renter trusts the provider with their data. A later tier could use GPUs with confidential-computing modes, where the provider can't read the renter's memory.
-- **Disputes are partly subjective.** Challenge results decide clear cases ("the machine was down"); "it was slow" is harder. Keep disputes rare by paying hour by hour, so little is ever at stake at once.
-- **Competition.** Established decentralised GPU markets already exist. This one's edge is Qubic-native payment, verifiable challenge jobs, and built-in demand from QGraft.
-
-### Phasing
-
-1. **Listings and escrow:** QU payments, bonds, reputation, and renter confirmation of each hour.
-2. **Challenge jobs:** automatic hourly proof of service, so renters no longer need to confirm.
-3. **Confidential tier:** GPUs with confidential-computing modes for sensitive training data.
+QGraft doesn't depend on a GPU market. Its only GPU step is the one-off base-model training, which can run anywhere. The GPU rental idea that started here is now its own, separate project: **[QRig](https://github.com/0racl-lab/qrig)**, a Qubic contract for renting GPUs with an hourly proof-of-service challenge. If QRig exists when training starts, QGraft's training run could be one of its customers; if it doesn't, nothing here changes.
 
 ## Roadmap
 
-Phase 1 is next: pin down the integer-only spec and train a small home-grown model, because nothing else is worth building until outputs are bit-identical everywhere.
+Phase 1 is next: pin down the integer-only spec, build the first QPI task generators, and train a small home-grown model, because nothing else is worth building until outputs are bit-identical everywhere and there's a scorer everyone trusts.
 
 | Phase | What | Gate to the next phase |
 |---|---|---|
 | 0 · Prototype | This repo: ternary model, seed lineages, commit-reveal tests, quorum verification; cheating miner and faulty computor caught. The full market is simulated step by step in [qgraft-sim](https://github.com/0racl-lab/qgraft-sim) | Met: protocol loop works end to end |
-| 1 · Spec + first model | Integer-only reference kernels, tokenizer and decoding spec, conformance tests; train the 125M Qubic ternary model. Cross-machine determinism is being tested through the [Network Guardians pilot](guardians-pilot/README.md) | Bit-identical outputs across 3 CPU types and every runtime the network uses: Linux and Docker for Lite-node sidecars, and a bare-metal UEFI build if computors re-check inside Core |
+| 1 · Spec, generators, first model | Integer-only reference kernels, tokenizer and decoding spec, conformance tests; the first QPI generators (procedures, fixes, core facts) built on `contract-verify` and a mock QPI; licence clearance for the Qubic corpus; train the 125M model. Cross-machine determinism is being tested through the [Network Guardians pilot](guardians-pilot/README.md) | Bit-identical outputs across 3 CPU types and every runtime the network uses: Linux and Docker for Lite-node sidecars, and a bare-metal UEFI build if computors re-check inside Core |
 | 2 · Testnet market | Contract and node software on testnet: escrow, assignment, spot-checks, slashing, Oracle Machine snapshots; red-team cheating attempts | Every planted cheat caught; zero determinism faults |
-| 3 · Mainnet v1 | Deploy the contract via IPO; CCF-funded 500M model; narrow public tasks (contract agents, code checks); fees and bonds set by vote | Computor vote (451 of 676) on base model and parameters |
-| 4 · Evolution live | Staked test providers, evolved lineages, router, evolver royalties; 2B model; Aigarth/Neuraxon base-growing as a research track | Ongoing |
+| 3 · Mainnet v1 | Deploy the contract via IPO; CCF-funded 500M specialist; the QPI coding assistant and the proposal reviewer for computors; fees and bonds set by vote | Computor vote (451 of 676) on base model and parameters |
+| 4 · Evolution live | Staked test providers, lineages for coding, review and docs, router, evolver royalties; the audit helper with a community bug-pattern library; Aigarth/Neuraxon base-growing as a research track | Ongoing |
 
-No dates are set yet; each phase starts only when the gate before it is met. The optional BitNet fast track lets Phase 2 start before the home-grown model is trained.
+No dates are set yet; each phase starts only when the gate before it is met. A general-purpose chat model is not on the roadmap.
 
 ## Risks and open questions
 
-The hardest problem is privacy: re-running answers to check them means checkers see the prompts. The privacy tiers above are the planned answer.
+The hardest problems are privacy (re-running answers to check them means checkers see the prompts) and the size of the market. The privacy tiers above are the planned answer to the first; ecosystem funding is the answer to the second.
 
 | Risk | Impact | Mitigation |
 |---|---|---|
-| Prompts visible to checkers | Rules out private chat on the Public tier | Confidential, Private and Local tiers |
+| Prompts visible to checkers | Unreleased contracts and undisclosed bugs can't use the Public tier | Confidential, Private and Local tiers |
 | Evolution improves the model slowly | Weak story for miners | Prototype shows a few points per thousand mutations; move to proper evolution strategies, keep gradients for pretraining |
 | Hidden-test capture or leaks | Model steered or overfit | Multiple staked providers, single-use tests, open challenges |
 | Non-determinism slips into the stack | Verification breaks | One reference implementation, integer-only path, conformance tests in CI |
 | Legal exposure of node operators | Operators leave | Approved hashes only, verified safety filter, category opt-out |
-| Base model quality below expectations | Few paying users | Start with narrow, testable tasks where a small model is enough |
+| Base model quality below expectations | Few paying users | The narrow QPI domain is where a small model has the best chance; structured, checkable answers first |
+| Small market | Fees too low to pay nodes and computors well | Fund as ecosystem infrastructure (CCF) at first; nodes host it on machines they already run |
+| Licence of Qubic code | Core code can't be used for training | Read the Anti-Military License terms and ask the core team first; docs and contracts may have their own terms |
+| Small Qubic corpus | The model learns little Qubic from it | General code pretraining for programming skill; generators supply endless QPI practice; evolution specialises further |
 
 **Open questions**
 
@@ -584,6 +588,8 @@ The hardest problem is privacy: re-running answers to check them means checkers 
 - [ ] Which test-suite providers are trusted enough to seed the first epochs?
 - [ ] Can the inference contract use Oracle Machine plumbing directly, or does it need its own node type in core?
 - [ ] Is Computor Controlled Fund funding realistic for the 500M training run, or does it need a separate raise?
+- [ ] Will the core team approve using qubic/core code and docs for training, and under what terms?
+- [ ] Which bug patterns go into the first contract-review generator, and who curates them?
 
 ---
 
@@ -607,7 +613,7 @@ python3 run_demo.py           # full run, ~10 min on 2 cores
    - **Verification by recomputation.** Each of 5 computors rebuilds every submission from base + seeds and re-scores it. Inference is pure integer maths, so honest computors get bit-identical output hashes. A 4/5 quorum must agree (Qubic uses 451/676).
    - **Selection.** The verified submission with the best hidden-test score wins, but only if it beats the champion on the same hidden set and hasn't forgotten its guard skill.
    - A **dishonest miner** (inflated claims) and a **faulty computor** (wrong results) are included to show both get caught.
-4. **Report**: before/after accuracy on fresh data, weights changed, bytes on-chain, a determinism check, and a mini "chatbot" that routes each prompt to the right species.
+4. **Report**: before/after accuracy on fresh data, weights changed, bytes on-chain, a determinism check, and a mini router that sends each prompt to the right species.
 
 ### Results of the full run (6 epochs)
 
@@ -644,7 +650,7 @@ Accuracy is measured on 2,000 fresh problems per operation that nobody optimised
 - Window MLP instead of a transformer (same protocol, shorter integer inference path).
 - One process simulates every miner and computor; "epochs" take seconds instead of a week.
 - The router is hard-coded by operator symbol. In the full idea it would also be evolved.
-- Practice and hidden sets are synthetic arithmetic. Real ones would be rotating, community-contributed test suites (maths, code with unit tests, Qubic contract tasks).
+- Practice and hidden sets are synthetic arithmetic. Real ones come from QPI task generators (procedures, fixes, reviews, docs answers). The next prototype step is a toy QPI generator in place of arithmetic, scored by compiling against the mock QPI in `contracts/test/`.
 
 ## Author
 
