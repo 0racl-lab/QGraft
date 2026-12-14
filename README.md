@@ -650,7 +650,7 @@ Accuracy is measured on 2,000 fresh problems per operation that nobody optimised
 - Window MLP instead of a transformer (same protocol, shorter integer inference path).
 - One process simulates every miner and computor; "epochs" take seconds instead of a week.
 - The router is hard-coded by operator symbol. In the full idea it would also be evolved.
-- Practice and hidden sets are synthetic arithmetic. Real ones come from QPI task generators (procedures, fixes, reviews, docs answers). The next prototype step is a toy QPI generator in place of arithmetic, scored by compiling against the mock QPI in `contracts/test/`.
+- Practice and hidden sets are synthetic arithmetic. Real ones come from QPI task generators (procedures, fixes, reviews, docs answers). [qgraft-sim](https://github.com/0racl-lab/qgraft-sim) has taken the first step: its evolution step evolves a QPI skill (`div` and `mod`, where a zero divisor gives 0), with every expected answer produced by compiling and running QPI's `div` and `mod`, not by Python.
 
 ## Author
 
