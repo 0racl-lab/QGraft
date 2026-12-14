@@ -8,7 +8,7 @@ QGraft is not a chatbot. It knows one subject well: Qubic itself, meaning QPI co
 
 | Service | For | What it gives them |
 |---|---|---|
-| **QPI coding assistant** | Contract developers | Write and fix QPI procedures, explain compile errors and QPI's rules (no `/`, `%` or `[]`; `div` and `mod`; `Array`, `HashMap`, `state.get()` and `state.mut()`) |
+| **QPI coding assistant** | Contract developers | Write and fix QPI procedures, explain compile errors and QPI's rules (no `/` as division, `%`, `[` `]`, `#`, quotes, `float`, `double`, `typedef` or `union`; `div` and `mod`, which return 0 for a zero divisor; `smul` and `sadd` for clamped arithmetic; `Array`, `HashMap`, `state.get()` and `state.mut()`) |
 | **Proposal reviewer** | Computors, shareholders | Before a vote: what a contract proposal does, what changed since the last version, and which patterns look risky |
 | **Audit helper** | Auditors, bug hunters | Checks contracts against a library of known bug patterns, with findings tied to lines of code |
 | **Docs and ecosystem answers** | Newcomers, builders | Answers from the pinned Qubic docs and code, with the source of each answer |
@@ -377,7 +377,7 @@ Every generator is built on Qubic's own code and tools:
 | Kind | Example tasks | How answers are checked |
 |---|---|---|
 | QPI procedures | Write a procedure from a spec: inputs, outputs, state changes, fees | Compile under QPI's rules, run `contract-verify`, run behaviour tests on a mock QPI, check QU is conserved |
-| Contract fixes | Repair a contract that breaks a QPI rule or fails a test | The same checks, plus a scan for forbidden operators |
+| Contract fixes | Repair a contract that breaks a QPI rule or fails a test | The same checks, plus a scan for the character combinations `qpi.h` prohibits |
 | Contract review | Find the planted bug in a contract, drawn from a library of real bug patterns (overflow, missing refund, unchecked caller, state left half-updated) | The answer names the bug's kind and location; compared exactly |
 | Docs answers | Questions generated from the pinned docs, each with its answer span | The answer's fields and source match exactly |
 | Core facts | Constants, procedure IDs, fees and limits taken from pinned core code | Compared with the value in the code |

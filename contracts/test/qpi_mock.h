@@ -35,8 +35,9 @@ template <class K, class V, uint64 N> struct HashMap
     void set(const K&, const V&) {}
     void removeByKey(const K&) {}
 };
-template <class T> T div(T a, T b) { return b ? a / b : 0; }
-template <class T> T mod(T a, T b) { return b ? a % b : 0; }
+// div and mod as defined in qubic/core's qpi.h: a zero divisor returns 0.
+template <typename T> inline static constexpr T div(T a, T b) { return b ? (a / b) : T(0); }
+template <typename T> inline static constexpr T mod(T a, T b) { return b ? (a % b) : 0; }
 template <class T> void setMemory(T&, int) {}
 template <class A, class B> void copyMemory(A&, const B&) {}
 
